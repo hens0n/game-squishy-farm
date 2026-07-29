@@ -1,0 +1,84 @@
+# Dependencies & build
+node_modules/
+dist/
+dist-ssr/
+*.local
+.cache/
+.turbo/
+.vite/
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# Secrets & credentials (never commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+*.der
+id_rsa
+id_rsa.*
+id_ed25519
+id_ed25519.*
+*.secret
+secrets/
+credentials/
+.secrets/
+auth.json
+service-account*.json
+*-service-account.json
+.npmrc
+.yarnrc.yml
+
+# Databases & local data dumps
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sql
+!schema.sql
+*.dump
+*.bak
+data/
+db/
+databases/
+*.leveldb/
+*.mdb
+*.accdb
+
+# Local saves / game export dumps (if added later)
+saves/
+*.save
+local-data/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+*~
+
+# Test / coverage
+coverage/
+.nyc_output/
+
+# Optional local tooling
+.vercel/
+.netlify/
