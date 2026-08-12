@@ -1,6 +1,7 @@
 import * as THREE from 'three';
+import { getEnvTexture } from './assets';
 
-/** Shared procedural canvas textures for the farm (no external deps). */
+/** Shared farm textures — prefers Imagine art, falls back to procedural canvas. */
 
 function canvas(size: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const c = document.createElement('canvas');
@@ -21,29 +22,29 @@ function toTexture(c: HTMLCanvasElement, repeat = 1): THREE.CanvasTexture {
 export function makeSkyTexture(): THREE.CanvasTexture {
   const [c, ctx] = canvas(512);
   const g = ctx.createLinearGradient(0, 0, 0, 512);
-  g.addColorStop(0, '#5eb0e8');
-  g.addColorStop(0.45, '#9ad4f5');
-  g.addColorStop(0.72, '#c8e8ff');
-  g.addColorStop(0.88, '#ffe8c8');
-  g.addColorStop(1, '#ffd4a8');
+  g.addColorStop(0, '#4aa8e8');
+  g.addColorStop(0.4, '#8ecff5');
+  g.addColorStop(0.68, '#c8e8ff');
+  g.addColorStop(0.85, '#ffe8c0');
+  g.addColorStop(1, '#ffd0a0');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 512, 512);
 
   // soft sun glow
-  const sun = ctx.createRadialGradient(380, 120, 10, 380, 120, 140);
-  sun.addColorStop(0, 'rgba(255,250,220,0.95)');
-  sun.addColorStop(0.35, 'rgba(255,230,160,0.45)');
+  const sun = ctx.createRadialGradient(390, 100, 8, 390, 100, 160);
+  sun.addColorStop(0, 'rgba(255,252,230,1)');
+  sun.addColorStop(0.25, 'rgba(255,236,170,0.55)');
   sun.addColorStop(1, 'rgba(255,200,120,0)');
   ctx.fillStyle = sun;
   ctx.fillRect(0, 0, 512, 512);
 
   // fluffy cloud blobs
-  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.fillStyle = 'rgba(255,255,255,0.6)';
   drawCloud(ctx, 80, 180, 1.1);
   drawCloud(ctx, 220, 140, 0.85);
   drawCloud(ctx, 360, 200, 1.0);
   drawCloud(ctx, 140, 260, 0.7);
-  ctx.fillStyle = 'rgba(255,255,255,0.35)';
+  ctx.fillStyle = 'rgba(255,255,255,0.38)';
   drawCloud(ctx, 300, 280, 0.9);
 
   const tex = new THREE.CanvasTexture(c);
@@ -67,19 +68,23 @@ function drawCloud(ctx: CanvasRenderingContext2D, x: number, y: number, s: numbe
   }
 }
 
-let _grass: THREE.CanvasTexture | null = null;
-let _path: THREE.CanvasTexture | null = null;
-let _wood: THREE.CanvasTexture | null = null;
+let _grass: THREE.Texture | null = null;
+let _path: THREE.Texture | null = null;
+let _wood: THREE.Texture | null = null;
+let _leaves: THREE.Texture | null = null;
 const _stucco = new Map<string, THREE.CanvasTexture>();
 
-export function makeGrassTexture(): THREE.CanvasTexture {
+export function makeGrassTexture(): THREE.Texture {
   if (_grass) return _grass;
+  const art = getEnvTexture('grass');
+  if (art) {
+    _grass = art;
+    return _grass;
+  }
   const [c, ctx] = canvas(256);
-  // base green
   ctx.fillStyle = '#5fba52';
   ctx.fillRect(0, 0, 256, 256);
 
-  // noise patches
   for (let i = 0; i < 900; i++) {
     const x = Math.random() * 256;
     const y = Math.random() * 256;
@@ -89,7 +94,6 @@ export function makeGrassTexture(): THREE.CanvasTexture {
     ctx.fillRect(x, y, 2 + Math.random() * 4, 2 + Math.random() * 4);
   }
 
-  // blade strokes
   for (let i = 0; i < 500; i++) {
     const x = Math.random() * 256;
     const y = Math.random() * 256;
@@ -101,7 +105,6 @@ export function makeGrassTexture(): THREE.CanvasTexture {
     ctx.stroke();
   }
 
-  // light clover dots
   for (let i = 0; i < 40; i++) {
     ctx.fillStyle = 'rgba(255,255,200,0.15)';
     ctx.beginPath();
@@ -114,8 +117,13 @@ export function makeGrassTexture(): THREE.CanvasTexture {
   return _grass;
 }
 
-export function makePathTexture(): THREE.CanvasTexture {
+export function makePathTexture(): THREE.Texture {
   if (_path) return _path;
+  const art = getEnvTexture('path');
+  if (art) {
+    _path = art;
+    return _path;
+  }
   const [c, ctx] = canvas(128);
   ctx.fillStyle = '#e2c896';
   ctx.fillRect(0, 0, 128, 128);
@@ -139,8 +147,13 @@ export function makePathTexture(): THREE.CanvasTexture {
   return _path;
 }
 
-export function makeWoodTexture(): THREE.CanvasTexture {
+export function makeWoodTexture(): THREE.Texture {
   if (_wood) return _wood;
+  const art = getEnvTexture('wood');
+  if (art) {
+    _wood = art;
+    return _wood;
+  }
   const [c, ctx] = canvas(128);
   const g = ctx.createLinearGradient(0, 0, 128, 0);
   g.addColorStop(0, '#c48a52');
@@ -160,6 +173,27 @@ export function makeWoodTexture(): THREE.CanvasTexture {
   _wood = toTexture(c, 2);
   _wood.userData.shared = true;
   return _wood;
+}
+
+export function makeLeavesTexture(): THREE.Texture {
+  if (_leaves) return _leaves;
+  const art = getEnvTexture('leaves');
+  if (art) {
+    _leaves = art;
+    return _leaves;
+  }
+  const [c, ctx] = canvas(128);
+  ctx.fillStyle = '#3f9e4a';
+  ctx.fillRect(0, 0, 128, 128);
+  for (let i = 0; i < 80; i++) {
+    ctx.fillStyle = `rgba(${40 + Math.random() * 80},${120 + Math.random() * 80},${40 + Math.random() * 40},0.35)`;
+    ctx.beginPath();
+    ctx.arc(Math.random() * 128, Math.random() * 128, 8 + Math.random() * 16, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  _leaves = toTexture(c, 1);
+  _leaves.userData.shared = true;
+  return _leaves;
 }
 
 export function makeStuccoTexture(hex: string): THREE.CanvasTexture {

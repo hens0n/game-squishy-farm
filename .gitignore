@@ -82,3 +82,7 @@ coverage/
 # Optional local tooling
 .vercel/
 .netlify/
+
+# Full Polyfork dump (curated copies live under public/models/polyfork)
+polyfork-catalog/
+polyfork-catalog.zip

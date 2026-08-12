@@ -28,6 +28,7 @@ export function randomName(): string {
 export function randomTraits(workshopLevel: number): SquishyTraits {
   // Higher workshop = better chance of rare traits
   const rareBoost = 0.04 * workshopLevel;
+  // Rainbow is rare; everything else (incl. new colors) rolls freely
   const commonColors = COLOR_LIST.filter((c) => c !== 'rainbow');
   let color: SquishyTraits['color'] = pick(commonColors);
   if (chance(0.03 + rareBoost)) color = 'rainbow';
@@ -35,6 +36,7 @@ export function randomTraits(workshopLevel: number): SquishyTraits {
   const commonPatterns = PATTERN_LIST.filter((p) => p !== 'sparkle');
   let pattern: SquishyTraits['pattern'] = pick(commonPatterns);
   if (chance(0.08 + rareBoost)) pattern = 'sparkle';
+  else if (chance(0.12 + rareBoost * 0.5)) pattern = pick(['hearts', 'swirls'] as const);
   else if (chance(0.25)) pattern = pick(['spots', 'stripes'] as const);
 
   let softness: SquishyTraits['softness'] = 'squishy';
