@@ -50,7 +50,7 @@ service-account*.json
 !schema.sql
 *.dump
 *.bak
-data/
+/data/
 db/
 databases/
 *.leveldb/

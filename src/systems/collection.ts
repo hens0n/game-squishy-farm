@@ -1,6 +1,15 @@
-import { collectionKey, SPECIES_LABEL, COLOR_LABEL, PATTERN_LABEL } from '../data/catalog';
+import {
+  ALBUM_MILESTONES,
+  collectionKey,
+  COLOR_LABEL,
+  COLOR_LIST,
+  PATTERN_LABEL,
+  PATTERN_LIST,
+  SPECIES_EMOJI,
+  SPECIES_LABEL,
+  SPECIES_LIST,
+} from '../data/catalog';
 import type { Account, SquishyTraits } from '../data/types';
-import { SPECIES_LIST, COLOR_LIST } from '../data/catalog';
 import { saveAccount } from './account';
 
 export function ensureCollection(account: Account): string[] {
@@ -11,13 +20,54 @@ export function ensureCollection(account: Account): string[] {
 }
 
 /** Record a stamp; returns true if new discovery. */
-export function discoverTraits(account: Account, traits: SquishyTraits): boolean {
+export function discoverTraits(
+  account: Account,
+  traits: SquishyTraits,
+  skipSave = false,
+): boolean {
   const key = collectionKey(traits);
   const col = ensureCollection(account);
   if (col.includes(key)) return false;
   col.push(key);
-  saveAccount(account);
+  if (!skipSave) saveAccount(account);
   return true;
+}
+
+export type AlbumMilestoneReward = {
+  count: number;
+  coins: number;
+  materials: number;
+  label: string;
+};
+
+/** Award newly crossed album milestones once and persist claimed counts. */
+export function checkAlbumMilestones(
+  account: Account,
+  skipSave = false,
+): AlbumMilestoneReward[] {
+  const found = ensureCollection(account).length;
+  if (!Array.isArray(account.farm.albumMilestones)) {
+    account.farm.albumMilestones = [];
+  }
+  const claimed = account.farm.albumMilestones;
+  const awarded: AlbumMilestoneReward[] = [];
+  for (const m of ALBUM_MILESTONES) {
+    if (found >= m.count && !claimed.includes(m.count)) {
+      claimed.push(m.count);
+      account.farm.coins += m.coins;
+      account.farm.materials += m.materials;
+      awarded.push({
+        count: m.count,
+        coins: m.coins,
+        materials: m.materials,
+        label: m.label,
+      });
+    }
+  }
+  if (awarded.length > 0 && !skipSave) {
+    saveAccount(account);
+  }
+  return awarded;
 }
 
 export function syncCollectionFromFarm(account: Account): void {
@@ -39,9 +89,7 @@ export function collectionStats(account: Account): {
   percent: number;
 } {
   const found = ensureCollection(account).length;
-  // Practical album goal: species × colors × main patterns
-  const practicalTotal = SPECIES_LIST.length * COLOR_LIST.length * 3;
-  const total = Math.max(practicalTotal, found);
+  const total = SPECIES_LIST.length * COLOR_LIST.length * PATTERN_LIST.length;
   return {
     found,
     total,
@@ -49,7 +97,12 @@ export function collectionStats(account: Account): {
   };
 }
 
-export function formatStamp(key: string): { species: string; color: string; pattern: string; emoji: string } {
+export function formatStamp(key: string): {
+  species: string;
+  color: string;
+  pattern: string;
+  emoji: string;
+} {
   const [sp, col, pat] = key.split('|');
   const species = (sp ?? 'blob') as keyof typeof SPECIES_LABEL;
   const color = (col ?? 'pink') as keyof typeof COLOR_LABEL;
@@ -58,7 +111,7 @@ export function formatStamp(key: string): { species: string; color: string; patt
     species: SPECIES_LABEL[species] ?? sp ?? '?',
     color: COLOR_LABEL[color] ?? col ?? '?',
     pattern: PATTERN_LABEL[pattern] ?? pat ?? '?',
-    emoji: '🥟',
+    emoji: SPECIES_EMOJI[species] ?? '🥟',
   };
 }
 

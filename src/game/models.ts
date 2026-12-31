@@ -1,11 +1,9 @@
 import * as THREE from 'three';
-import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
 /**
- * Catalog of GLBs under public/models.
- * - polyfork/: curated Polyfork farm set (prefer these)
- * - root: threejsassets free farm pack (Draco)
+ * Clean non-Draco GLB catalog under public/models:
+ * - polyfork/: curated cozy farm models
  * - kenney/: Kenney Nature Kit + Food Kit (CC0)
  */
 export const MODEL_URLS = {
@@ -39,16 +37,12 @@ export const MODEL_URLS = {
   pfFlowerPlanterB: '/models/polyfork/flower-planter-550bfb.glb',
   pfPlanter: '/models/polyfork/planter-f0dab0.glb',
   pfLedgePlanter: '/models/polyfork/ledge-planter-box-2f38f5.glb',
-  pfDrumPlanter: '/models/polyfork/cut-open-drum-planter-7c42e7.glb',
 
   pfGrassTuftA: '/models/polyfork/grass-tuft-5ccff0.glb',
   pfGrassTuftB: '/models/polyfork/grass-tuft-62e90c.glb',
   pfGrassTuftC: '/models/polyfork/grass-tuft-a40a08.glb',
   pfBeachGrass: '/models/polyfork/beach-grass-tuft-0e699f.glb',
   pfDirtTile: '/models/polyfork/dirt-ground-tile-da4a60.glb',
-  pfGrownDirt: '/models/polyfork/grown-over-dirt-tile-ea4ea0.glb',
-  pfMeadowTile: '/models/polyfork/meadow-tile-d0d82a.glb',
-  pfGrassTile: '/models/polyfork/grass-ground-tile-131ec0.glb',
 
   pfFieldRock: '/models/polyfork/field-rock-5e37c6.glb',
   pfGardenRock: '/models/polyfork/garden-rock-2d3b51.glb',
@@ -65,7 +59,6 @@ export const MODEL_URLS = {
 
   pfPalisade: '/models/polyfork/palisade-fence-section-471b1b.glb',
   pfSalvageFence: '/models/polyfork/salvage-fence-run-e9538a.glb',
-  pfStoneWall: '/models/polyfork/low-stone-wall-8a8ea3.glb',
 
   pfHaystack: '/models/polyfork/haystack-77b0dd.glb',
   pfBarrelA: '/models/polyfork/barrel-8d63c4.glb',
@@ -76,11 +69,9 @@ export const MODEL_URLS = {
   pfFallenLog: '/models/polyfork/fallen-log-1685fb.glb',
   pfFirewood: '/models/polyfork/firewood-stack-8a2899.glb',
   pfWaterButt: '/models/polyfork/brass-fitted-water-butt-3bca1b.glb',
-  pfWaterBlob: '/models/polyfork/cove-water-blob-1e44bb.glb',
   pfLanternPost: '/models/polyfork/lantern-post-f47665.glb',
   pfDockLantern: '/models/polyfork/dock-lantern-post-5e58a4.glb',
   pfBrassLamp: '/models/polyfork/brass-post-lamp-984201.glb',
-  pfPaperLantern: '/models/polyfork/paper-lantern-3387e9.glb',
   pfParkBench: '/models/polyfork/park-bench-dc8b62.glb',
   pfPicnic: '/models/polyfork/picnic-table-4ee33a.glb',
   pfCampPicnic: '/models/polyfork/campsite-picnic-table-361d51.glb',
@@ -90,8 +81,6 @@ export const MODEL_URLS = {
   pfSignB: '/models/polyfork/signpost-ed3d77.glb',
   pfHotDogCart: '/models/polyfork/hot-dog-cart-115192.glb',
   pfHandCart: '/models/polyfork/salvage-hand-cart-222304.glb',
-  pfShopAwning: '/models/polyfork/shop-awning-f47171.glb',
-  pfCorrugatedAwning: '/models/polyfork/corrugated-awning-e758eb.glb',
 
   pfApple: '/models/polyfork/apple-b15012.glb',
   pfBanana: '/models/polyfork/banana-09c206.glb',
@@ -111,26 +100,6 @@ export const MODEL_URLS = {
   pfBagel: '/models/polyfork/bagel-d8a6bb.glb',
   pfBaguette: '/models/polyfork/baguette-4eb3a2.glb',
 
-  // ── threejsassets ─────────────────────────────────────
-  appleTree: '/models/apple-tree.glb',
-  bazaarStall: '/models/bazaar-stall.glb',
-  bigRedBarn: '/models/big-red-barn.glb',
-  generalStore: '/models/bld-general-store-01.glb',
-  bushRound: '/models/bush-round-01.glb',
-  countrysideGrass: '/models/countryside-grass-tile.glb',
-  crate: '/models/crate-01.glb',
-  farmhouse: '/models/farmhouse.glb',
-  grassMedian: '/models/grass-median-tile-01.glb',
-  grassPasture: '/models/grass-pasture.glb',
-  grassTuft: '/models/grass-tuft-scatter.glb',
-  hayBale: '/models/hay-bale-square.glb',
-  linesideOak: '/models/lineside-oak.glb',
-  linesidePine: '/models/lineside-pine.glb',
-  platformApron: '/models/platform-apron-tile.glb',
-  platformBench: '/models/platform-bench.glb',
-  platformGasLamp: '/models/platform-gas-lamp.glb',
-  waterPond: '/models/water-pond-01.glb',
-
   // ── Kenney Nature Kit (CC0) ───────────────────────────
   kTreeOak: '/models/kenney/tree_oak.glb',
   kTreeOakDark: '/models/kenney/tree_oak_dark.glb',
@@ -144,7 +113,6 @@ export const MODEL_URLS = {
   kTreePineTallA: '/models/kenney/tree_pineTallA_detailed.glb',
   kTreePineTallB: '/models/kenney/tree_pineTallB_detailed.glb',
   kTreePineRound: '/models/kenney/tree_pineRoundA.glb',
-  kTreePineSmall: '/models/kenney/tree_pineSmallA.glb',
   kTreeSmall: '/models/kenney/tree_small.glb',
   kTreeThin: '/models/kenney/tree_thin.glb',
   kTreePlateau: '/models/kenney/tree_plateau.glb',
@@ -173,28 +141,22 @@ export const MODEL_URLS = {
   kRockFlat: '/models/kenney/rock_smallFlatA.glb',
   kRockTallA: '/models/kenney/rock_tallA.glb',
   kRockTallB: '/models/kenney/rock_tallB.glb',
-  kRockTallC: '/models/kenney/rock_tallC.glb',
   kFenceSimple: '/models/kenney/fence_simple.glb',
   kFenceLow: '/models/kenney/fence_simpleLow.glb',
-  kFenceHigh: '/models/kenney/fence_simpleHigh.glb',
   kFenceGate: '/models/kenney/fence_gate.glb',
   kFencePlanks: '/models/kenney/fence_planks.glb',
-  kFenceCorner: '/models/kenney/fence_corner.glb',
   kCropPumpkin: '/models/kenney/crop_pumpkin.glb',
   kCropCarrot: '/models/kenney/crop_carrot.glb',
   kCropMelon: '/models/kenney/crop_melon.glb',
-  kCropTurnip: '/models/kenney/crop_turnip.glb',
   kCornC: '/models/kenney/crops_cornStageC.glb',
   kCornD: '/models/kenney/crops_cornStageD.glb',
   kWheat: '/models/kenney/crops_wheatStageB.glb',
-  kDirtRow: '/models/kenney/crops_dirtRow.glb',
   kDirtSingle: '/models/kenney/crops_dirtSingle.glb',
   kMushroomRed: '/models/kenney/mushroom_red.glb',
   kMushroomTan: '/models/kenney/mushroom_tanGroup.glb',
   kLog: '/models/kenney/log.glb',
   kLogStack: '/models/kenney/log_stack.glb',
   kStump: '/models/kenney/stump_round.glb',
-  kStumpOld: '/models/kenney/stump_old.glb',
   kPathStone: '/models/kenney/path_stone.glb',
   kPathStoneCircle: '/models/kenney/path_stoneCircle.glb',
   kPathWood: '/models/kenney/path_wood.glb',
@@ -202,7 +164,6 @@ export const MODEL_URLS = {
   kTent: '/models/kenney/tent_smallOpen.glb',
   kCampfire: '/models/kenney/campfire_stones.glb',
   kHills: '/models/kenney/castle-ground-hills.glb',
-  kRocksLarge: '/models/kenney/castle-rocks-large.glb',
   kRocksSmall: '/models/kenney/castle-rocks-small.glb',
 
   // Kenney Food Kit
@@ -212,10 +173,8 @@ export const MODEL_URLS = {
   foodCabbage: '/models/kenney/food-cabbage.glb',
   foodCarrot: '/models/kenney/food-carrot.glb',
   foodCheese: '/models/kenney/food-cheese.glb',
-  foodBowl: '/models/kenney/food-bowl.glb',
   foodCake: '/models/kenney/food-cake.glb',
   foodBarrel: '/models/kenney/food-barrel.glb',
-  foodBag: '/models/kenney/food-bag.glb',
   foodPumpkin: '/models/kenney/food-pumpkin.glb',
   foodStrawberry: '/models/kenney/food-strawberry.glb',
   foodTomato: '/models/kenney/food-tomato.glb',
@@ -229,15 +188,34 @@ export const MODEL_URLS = {
 
 export type ModelKey = keyof typeof MODEL_URLS;
 
-const cache = new Map<ModelKey, THREE.Object3D>();
+export interface InstancingPart {
+  geometry: THREE.BufferGeometry;
+  material: THREE.Material;
+  localMatrix: THREE.Matrix4;
+}
+
+export interface ModelMeta {
+  scene: THREE.Object3D;
+  size: THREE.Vector3;
+  minY: number;
+  maxDim: number;
+  instancingParts: InstancingPart[];
+}
+
+const cache = new Map<ModelKey, ModelMeta>();
 let loader: GLTFLoader | null = null;
+
+// 1x1 white PNG fallback for Kenney GLBs referencing external Textures/colormap.png
+const MISSING_COLORMAP_DATA_URI =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 function getLoader(): GLTFLoader {
   if (loader) return loader;
-  const draco = new DRACOLoader();
-  draco.setDecoderPath('/draco/');
-  loader = new GLTFLoader();
-  loader.setDRACOLoader(draco);
+  const manager = new THREE.LoadingManager();
+  manager.setURLModifier((url) =>
+    url.includes('Textures/colormap.png') ? MISSING_COLORMAP_DATA_URI : url,
+  );
+  loader = new GLTFLoader(manager);
   return loader;
 }
 
@@ -259,81 +237,209 @@ function prepRoot(root: THREE.Object3D): void {
   });
 }
 
-function loadGltf(url: string): Promise<THREE.Object3D | null> {
+function buildMeta(root: THREE.Object3D): ModelMeta {
+  root.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(root);
+  const size = new THREE.Vector3();
+  if (!box.isEmpty()) {
+    box.getSize(size);
+  } else {
+    size.set(1, 1, 1);
+  }
+  const minY = Number.isFinite(box.min.y) ? box.min.y : 0;
+  const maxDim = Math.max(size.x, size.y, size.z, 0.001);
+
+  const instancingParts: InstancingPart[] = [];
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.geometry) return;
+    if (Array.isArray(mesh.material)) return;
+    if (!mesh.material) return;
+    const localMatrix = mesh.matrixWorld.clone();
+    instancingParts.push({
+      geometry: mesh.geometry,
+      material: mesh.material,
+      localMatrix,
+    });
+  });
+
+  return { scene: root, size, minY, maxDim, instancingParts };
+}
+
+function loadGltf(key: ModelKey, url: string): Promise<ModelMeta | null> {
   return new Promise((resolve) => {
     getLoader().load(
       url,
       (gltf) => {
         prepRoot(gltf.scene);
-        resolve(gltf.scene);
+        resolve(buildMeta(gltf.scene));
       },
       undefined,
-      () => resolve(null),
+      (err) => {
+        console.warn(`[models] Failed to load ${key} (${url}):`, err);
+        resolve(null);
+      },
     );
   });
 }
 
+/** High-concurrency sliding worker pool (no serial batch stalls). */
 export async function preloadModels(): Promise<void> {
   const entries = Object.entries(MODEL_URLS) as [ModelKey, string][];
-  const batch = 12;
-  for (let i = 0; i < entries.length; i += batch) {
-    const slice = entries.slice(i, i + batch);
-    await Promise.all(
-      slice.map(async ([key, url]) => {
-        const scene = await loadGltf(url);
-        if (scene) cache.set(key, scene);
-      }),
-    );
+  const concurrency = 24;
+  let nextIdx = 0;
+
+  async function worker(): Promise<void> {
+    while (nextIdx < entries.length) {
+      const idx = nextIdx++;
+      const [key, url] = entries[idx]!;
+      const meta = await loadGltf(key, url);
+      if (meta) cache.set(key, meta);
+    }
   }
+
+  const workers: Promise<void>[] = [];
+  for (let i = 0; i < Math.min(concurrency, entries.length); i++) {
+    workers.push(worker());
+  }
+  await Promise.all(workers);
 }
 
 export function hasModel(key: ModelKey): boolean {
   return cache.has(key);
 }
 
-export function cloneModel(key: ModelKey): THREE.Object3D | null {
-  const src = cache.get(key);
-  if (!src) return null;
-  const clone = src.clone(true);
-  clone.traverse((obj) => {
-    const mesh = obj as THREE.Mesh;
-    if (mesh.isMesh) {
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-    }
-  });
-  return clone;
+export function getModelMeta(key: ModelKey): ModelMeta | null {
+  return cache.get(key) ?? null;
+}
+
+export function getInstancingParts(key: ModelKey): InstancingPart[] {
+  return cache.get(key)?.instancingParts ?? [];
+}
+
+/** Dispose all cached model geometries, materials, and textures. */
+export function disposeModelCache(): void {
+  const disposedGeo = new Set<THREE.BufferGeometry>();
+  const disposedMat = new Set<THREE.Material>();
+  const disposedTex = new Set<THREE.Texture>();
+
+  for (const meta of cache.values()) {
+    meta.scene.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      if (mesh.geometry && !disposedGeo.has(mesh.geometry)) {
+        disposedGeo.add(mesh.geometry);
+        mesh.geometry.dispose();
+      }
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        if (!m || disposedMat.has(m)) continue;
+        disposedMat.add(m);
+        const std = m as THREE.MeshStandardMaterial;
+        const maps = [
+          std.map,
+          std.normalMap,
+          std.roughnessMap,
+          std.metalnessMap,
+          std.emissiveMap,
+          std.aoMap,
+        ];
+        for (const tex of maps) {
+          if (tex && !disposedTex.has(tex)) {
+            disposedTex.add(tex);
+            tex.dispose();
+          }
+        }
+        m.dispose();
+      }
+    });
+  }
+  cache.clear();
+  loader = null;
 }
 
 export type PlaceOpts = {
   y?: number;
   scale?: number;
+  targetHeight?: number;
+  targetWidth?: number;
+  targetDepth?: number;
   rotY?: number;
   randomYaw?: boolean;
+  castShadow?: boolean;
+  receiveShadow?: boolean;
+  seatOnGround?: boolean;
 };
 
+/** Compute uniform scale from optional targetHeight / targetWidth / targetDepth or explicit scale. */
+export function computeNormalizedScale(key: ModelKey, opts: PlaceOpts = {}): number {
+  const meta = cache.get(key);
+  if (!meta) return opts.scale ?? 1;
+  if (opts.targetHeight != null) {
+    return opts.targetHeight / Math.max(meta.size.y, 0.01);
+  }
+  if (opts.targetWidth != null) {
+    const horiz = Math.max(meta.size.x, meta.size.z, 0.01);
+    return opts.targetWidth / horiz;
+  }
+  if (opts.targetDepth != null) {
+    return opts.targetDepth / Math.max(meta.size.z, 0.01);
+  }
+  return opts.scale ?? 1;
+}
+
+export function cloneModel(
+  key: ModelKey,
+  castShadow = true,
+  receiveShadow = true,
+): THREE.Object3D | null {
+  const meta = cache.get(key);
+  if (!meta) return null;
+  const clone = meta.scene.clone(true);
+  clone.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.isMesh) {
+      mesh.castShadow = castShadow;
+      mesh.receiveShadow = receiveShadow;
+      mesh.userData.sharedAsset = true;
+    }
+  });
+  return clone;
+}
+
 export function placeModel(
-  scene: THREE.Scene | THREE.Group,
+  scene: THREE.Object3D,
   key: ModelKey,
   x: number,
   z: number,
   opts: PlaceOpts = {},
 ): THREE.Object3D | null {
-  const root = cloneModel(key);
+  const meta = cache.get(key);
+  if (!meta) return null;
+  const castShadow = opts.castShadow ?? true;
+  const receiveShadow = opts.receiveShadow ?? true;
+  const root = cloneModel(key, castShadow, receiveShadow);
   if (!root) return null;
-  const scale = opts.scale ?? 1;
+
+  const scale = computeNormalizedScale(key, opts);
   root.scale.setScalar(scale);
-  root.position.set(x, opts.y ?? 0, z);
+
+  const seat = opts.seatOnGround ?? true;
+  const baseY = opts.y ?? 0;
+  const yOffset = seat ? -meta.minY * scale : 0;
+  root.position.set(x, baseY + yOffset, z);
+
   if (opts.randomYaw) root.rotation.y = Math.random() * Math.PI * 2;
   else if (opts.rotY != null) root.rotation.y = opts.rotY;
+
   scene.add(root);
   return root;
 }
 
 /** Place first available key from a preference list. */
 export function placeFirst(
-  scene: THREE.Scene | THREE.Group,
-  keys: ModelKey[],
+  scene: THREE.Object3D,
+  keys: readonly ModelKey[],
   x: number,
   z: number,
   opts: PlaceOpts = {},
@@ -344,10 +450,10 @@ export function placeFirst(
   return null;
 }
 
-/** Place one of several keys (random among available). */
+/** Place one of several keys (deterministic/random among available). */
 export function placeAny(
-  scene: THREE.Scene | THREE.Group,
-  keys: ModelKey[],
+  scene: THREE.Object3D,
+  keys: readonly ModelKey[],
   x: number,
   z: number,
   opts: PlaceOpts = {},
@@ -358,7 +464,7 @@ export function placeAny(
   return placeModel(scene, key, x, z, { randomYaw: true, ...opts });
 }
 
-export const TREE_KEYS: ModelKey[] = [
+export const TREE_KEYS: readonly ModelKey[] = [
   'pfOak',
   'pfBroadOak',
   'pfMaple',
@@ -381,12 +487,9 @@ export const TREE_KEYS: ModelKey[] = [
   'kTreeSmall',
   'kTreeThin',
   'kTreePlateau',
-  'appleTree',
-  'linesideOak',
-  'linesidePine',
 ];
 
-export const BUSH_KEYS: ModelKey[] = [
+export const BUSH_KEYS: readonly ModelKey[] = [
   'pfLeafyBush',
   'pfRoundBush',
   'pfBush',
@@ -395,13 +498,10 @@ export const BUSH_KEYS: ModelKey[] = [
   'kBushLarge',
   'kBushSmall',
   'kBushTriangle',
-  'bushRound',
 ];
 
-export const FLOWER_KEYS: ModelKey[] = [
-  'pfFlowerPlanterA',
-  'pfFlowerPlanterB',
-  'pfPlanter',
+/** Natural wild ground flowers only (no boxy wooden planters). */
+export const FLOWER_KEYS: readonly ModelKey[] = [
   'kFlowerPurpleA',
   'kFlowerPurpleB',
   'kFlowerRedA',
@@ -411,7 +511,14 @@ export const FLOWER_KEYS: ModelKey[] = [
   'kFlowerYellowC',
 ];
 
-export const GRASS_KEYS: ModelKey[] = [
+export const PLANTER_KEYS: readonly ModelKey[] = [
+  'pfFlowerPlanterA',
+  'pfFlowerPlanterB',
+  'pfLedgePlanter',
+  'pfPlanter',
+];
+
+export const GRASS_KEYS: readonly ModelKey[] = [
   'pfGrassTuftA',
   'pfGrassTuftB',
   'pfGrassTuftC',
@@ -420,10 +527,9 @@ export const GRASS_KEYS: ModelKey[] = [
   'kGrassLarge',
   'kGrassLeafs',
   'kGrassLeafsLarge',
-  'grassTuft',
 ];
 
-export const ROCK_KEYS: ModelKey[] = [
+export const ROCK_KEYS: readonly ModelKey[] = [
   'pfFieldRock',
   'pfGardenRock',
   'pfMediumRock',
@@ -436,13 +542,12 @@ export const ROCK_KEYS: ModelKey[] = [
   'kRockSmallA',
   'kRockSmallB',
   'kRockSmallC',
-  'kRockFlat',
   'kRockTallA',
   'kRockTallB',
   'kRocksSmall',
 ];
 
-export const PATH_KEYS: ModelKey[] = [
+export const PATH_KEYS: readonly ModelKey[] = [
   'pfPathA',
   'pfPathB',
   'pfPathRound',
@@ -454,15 +559,15 @@ export const PATH_KEYS: ModelKey[] = [
   'kRockFlat',
 ];
 
-export const FENCE_KEYS: ModelKey[] = [
+/** Cohesive wooden farm fences (normalized by targetHeight). */
+export const FENCE_KEYS: readonly ModelKey[] = [
   'pfPalisade',
-  'pfSalvageFence',
   'kFenceSimple',
-  'kFenceLow',
   'kFencePlanks',
+  'kFenceLow',
 ];
 
-export const MARKET_GOODS: ModelKey[] = [
+export const MARKET_GOODS: readonly ModelKey[] = [
   'pfApple',
   'pfBanana',
   'pfCarrot',

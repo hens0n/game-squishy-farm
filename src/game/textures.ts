@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { getEnvTexture } from './assets';
+import { cloneMap, getEnvTexture } from './assets';
 
-/** Shared farm textures — prefers Imagine art, falls back to procedural canvas. */
+/** Shared farm textures — prefers loaded art, falls back to procedural canvas. */
 
 function canvas(size: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const c = document.createElement('canvas');
@@ -30,7 +30,6 @@ export function makeSkyTexture(): THREE.CanvasTexture {
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 512, 512);
 
-  // soft sun glow
   const sun = ctx.createRadialGradient(390, 100, 8, 390, 100, 160);
   sun.addColorStop(0, 'rgba(255,252,230,1)');
   sun.addColorStop(0.25, 'rgba(255,236,170,0.55)');
@@ -38,7 +37,6 @@ export function makeSkyTexture(): THREE.CanvasTexture {
   ctx.fillStyle = sun;
   ctx.fillRect(0, 0, 512, 512);
 
-  // fluffy cloud blobs
   ctx.fillStyle = 'rgba(255,255,255,0.6)';
   drawCloud(ctx, 80, 180, 1.1);
   drawCloud(ctx, 220, 140, 0.85);
@@ -72,6 +70,8 @@ let _grass: THREE.Texture | null = null;
 let _path: THREE.Texture | null = null;
 let _wood: THREE.Texture | null = null;
 let _leaves: THREE.Texture | null = null;
+let _glow: THREE.CanvasTexture | null = null;
+let _smoke: THREE.CanvasTexture | null = null;
 const _stucco = new Map<string, THREE.CanvasTexture>();
 
 export function makeGrassTexture(): THREE.Texture {
@@ -112,9 +112,15 @@ export function makeGrassTexture(): THREE.Texture {
     ctx.fill();
   }
 
-  _grass = toTexture(c, 18);
+  _grass = toTexture(c, 14);
   _grass.userData.shared = true;
   return _grass;
+}
+
+/** Per-surface clone of grass texture with custom tiling repeat (caller owns disposal). */
+export function makeGrassTextureWithRepeat(rx: number, ry = rx): THREE.Texture {
+  const base = makeGrassTexture();
+  return cloneMap(base, rx, ry) ?? base;
 }
 
 export function makePathTexture(): THREE.Texture {
@@ -142,9 +148,15 @@ export function makePathTexture(): THREE.Texture {
     );
     ctx.fill();
   }
-  _path = toTexture(c, 6);
+  _path = toTexture(c, 4);
   _path.userData.shared = true;
   return _path;
+}
+
+/** Per-surface clone of path texture scaled to segment length (caller owns disposal). */
+export function makePathTextureWithRepeat(rx: number, ry = rx): THREE.Texture {
+  const base = makePathTexture();
+  return cloneMap(base, rx, ry) ?? base;
 }
 
 export function makeWoodTexture(): THREE.Texture {
@@ -211,4 +223,59 @@ export function makeStuccoTexture(hex: string): THREE.CanvasTexture {
   tex.userData.shared = true;
   _stucco.set(hex, tex);
   return tex;
+}
+
+/** Soft radial glow for additive lantern/campfire/sun halo sprites. */
+export function makeGlowSpriteTexture(): THREE.CanvasTexture {
+  if (_glow) return _glow;
+  const [c, ctx] = canvas(128);
+  const g = ctx.createRadialGradient(64, 64, 2, 64, 64, 62);
+  g.addColorStop(0, 'rgba(255, 248, 215, 1.0)');
+  g.addColorStop(0.22, 'rgba(255, 220, 150, 0.72)');
+  g.addColorStop(0.55, 'rgba(255, 185, 100, 0.22)');
+  g.addColorStop(1, 'rgba(255, 160, 80, 0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  _glow = new THREE.CanvasTexture(c);
+  _glow.colorSpace = THREE.SRGBColorSpace;
+  _glow.userData.shared = true;
+  return _glow;
+}
+
+/** Soft fluffy puff texture for chimney smoke particles. */
+export function makeSmokeTexture(): THREE.CanvasTexture {
+  if (_smoke) return _smoke;
+  const [c, ctx] = canvas(64);
+  const g = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
+  g.addColorStop(0, 'rgba(255, 250, 246, 0.85)');
+  g.addColorStop(0.55, 'rgba(244, 238, 236, 0.42)');
+  g.addColorStop(1, 'rgba(240, 234, 236, 0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  _smoke = new THREE.CanvasTexture(c);
+  _smoke.colorSpace = THREE.SRGBColorSpace;
+  _smoke.userData.shared = true;
+  return _smoke;
+}
+
+export function disposeProceduralTextures(): void {
+  const disposeIfOwned = (t: THREE.Texture | null) => {
+    if (t && t !== getEnvTexture('grass') && t !== getEnvTexture('path') && t !== getEnvTexture('wood') && t !== getEnvTexture('leaves')) {
+      t.dispose();
+    }
+  };
+  disposeIfOwned(_grass);
+  disposeIfOwned(_path);
+  disposeIfOwned(_wood);
+  disposeIfOwned(_leaves);
+  _glow?.dispose();
+  _smoke?.dispose();
+  for (const t of _stucco.values()) t.dispose();
+  _grass = null;
+  _path = null;
+  _wood = null;
+  _leaves = null;
+  _glow = null;
+  _smoke = null;
+  _stucco.clear();
 }

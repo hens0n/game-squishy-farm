@@ -1,41 +1,130 @@
 import * as THREE from 'three';
+import type { WorldObstacle } from '../data/types';
 import type { Input } from './input';
 
-const BOUNDS = 30;
+const DEFAULT_WORLD_RADIUS = 29;
+const PLAYER_RADIUS = 0.48;
 const SPEED = 7;
 const TURN_SPEED = 10;
 
+function resolveObstacles(pos: THREE.Vector3, obstacles: WorldObstacle[], radius: number): void {
+  for (let pass = 0; pass < 2; pass++) {
+    for (const obs of obstacles) {
+      if (obs.kind === 'circle') {
+        const dx = pos.x - obs.x;
+        const dz = pos.z - obs.z;
+        const minDist = obs.r + radius;
+        const distSq = dx * dx + dz * dz;
+        if (distSq < minDist * minDist) {
+          const dist = Math.sqrt(distSq);
+          if (dist > 0.0001) {
+            const push = minDist - dist;
+            pos.x += (dx / dist) * push;
+            pos.z += (dz / dist) * push;
+          } else {
+            pos.z += minDist;
+          }
+        }
+      } else {
+        const closestX = THREE.MathUtils.clamp(pos.x, obs.x - obs.hw, obs.x + obs.hw);
+        const closestZ = THREE.MathUtils.clamp(pos.z, obs.z - obs.hd, obs.z + obs.hd);
+        const dx = pos.x - closestX;
+        const dz = pos.z - closestZ;
+        const distSq = dx * dx + dz * dz;
+        if (distSq < radius * radius) {
+          if (distSq > 0.00001) {
+            const dist = Math.sqrt(distSq);
+            const push = radius - dist;
+            pos.x += (dx / dist) * push;
+            pos.z += (dz / dist) * push;
+          } else {
+            // Inside box — push out nearest face
+            const left = Math.abs(pos.x - (obs.x - obs.hw));
+            const right = Math.abs(obs.x + obs.hw - pos.x);
+            const top = Math.abs(pos.z - (obs.z - obs.hd));
+            const bottom = Math.abs(obs.z + obs.hd - pos.z);
+            const min = Math.min(left, right, top, bottom);
+            if (min === left) pos.x = obs.x - obs.hw - radius;
+            else if (min === right) pos.x = obs.x + obs.hw + radius;
+            else if (min === top) pos.z = obs.z - obs.hd - radius;
+            else pos.z = obs.z + obs.hd + radius;
+          }
+        }
+      }
+    }
+  }
+}
+
+function wrapAngle(a: number): number {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
 /**
- * Chibi girl farmer with a proper skeletal hierarchy:
- * hips → legs → boots (boots move with the walk), torso → arms/head/hair.
+ * Chibi girl farmer with skeletal hierarchy:
+ * hips → legs → boots, torso → arms / headPivot / hair.
  */
 export class Player {
   mesh: THREE.Group;
-  position = new THREE.Vector3(0, 0, 5);
-  yaw = 0;
+  position = new THREE.Vector3(0, 0, 5.8);
+  yaw = Math.PI;
+
+  private scene: THREE.Scene;
   private bob = 0;
+  private walkBlend = 0;
+  private idleTime = 0;
+  private patTimer = 0;
+  private lookTarget: THREE.Vector3 | null = null;
+  private headYaw = 0;
+
   private leftLeg!: THREE.Object3D;
   private rightLeg!: THREE.Object3D;
   private leftArm!: THREE.Object3D;
   private rightArm!: THREE.Object3D;
   private torso!: THREE.Object3D;
   private hips!: THREE.Object3D;
+  private headPivot!: THREE.Group;
   private leftBraid!: THREE.Object3D;
   private rightBraid!: THREE.Object3D;
   private skirt!: THREE.Object3D;
-  private moving = false;
+  private materials: THREE.Material[] = [];
+  private geometries: THREE.BufferGeometry[] = [];
 
   constructor(scene: THREE.Scene) {
+    this.scene = scene;
     this.mesh = this.buildGirlFarmerMesh();
     scene.add(this.mesh);
     this.syncMesh();
   }
 
-  update(dt: number, input: Input, cameraYaw: number): void {
-    const move = input.moveVector();
-    this.moving = move.x !== 0 || move.z !== 0;
+  /** Optional world point for the farmer's head to gently turn toward. */
+  setLookTarget(x: number | null, z: number | null): void {
+    if (x === null || z === null) {
+      this.lookTarget = null;
+      return;
+    }
+    if (!this.lookTarget) this.lookTarget = new THREE.Vector3();
+    this.lookTarget.set(x, 0, z);
+  }
 
-    if (this.moving) {
+  /** Cute leaning forward patting wave when petting a squishy. */
+  triggerPat(): void {
+    this.patTimer = 0.55;
+  }
+
+  update(
+    dt: number,
+    input: Input,
+    cameraYaw: number,
+    obstacles?: WorldObstacle[],
+    worldRadius = DEFAULT_WORLD_RADIUS,
+  ): void {
+    this.idleTime += dt;
+    const move = input.moveVector();
+    const moving = move.x !== 0 || move.z !== 0;
+
+    if (moving) {
       const sin = Math.sin(cameraYaw);
       const cos = Math.cos(cameraYaw);
       const wx = move.x * cos + move.z * sin;
@@ -45,375 +134,420 @@ export class Player {
       this.position.z += wz * SPEED * dt;
 
       const targetYaw = Math.atan2(wx, wz);
-      let diff = targetYaw - this.yaw;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
+      const diff = wrapAngle(targetYaw - this.yaw);
       this.yaw += diff * Math.min(1, TURN_SPEED * dt);
-
-      this.bob += dt * 13;
-    } else {
-      this.bob *= 0.88;
     }
 
-    this.position.x = THREE.MathUtils.clamp(this.position.x, -BOUNDS, BOUNDS);
-    this.position.z = THREE.MathUtils.clamp(this.position.z, -BOUNDS, BOUNDS);
+    // Slide smoothly around world obstacles
+    if (obstacles && obstacles.length > 0) {
+      resolveObstacles(this.position, obstacles, PLAYER_RADIUS);
+    }
+
+    // Clamp inside circular pasture fence
+    const maxR = Math.max(4, worldRadius - PLAYER_RADIUS - 0.1);
+    const rSq = this.position.x * this.position.x + this.position.z * this.position.z;
+    if (rSq > maxR * maxR) {
+      const r = Math.sqrt(rSq);
+      this.position.x = (this.position.x / r) * maxR;
+      this.position.z = (this.position.z / r) * maxR;
+    }
+
+    // Smooth walk amplitude blend (never unwinds phase angle backwards!)
+    const targetBlend = moving ? 1 : 0;
+    this.walkBlend += (targetBlend - this.walkBlend) * (1 - Math.exp(-dt * 12));
+    if (this.walkBlend < 0.005) this.walkBlend = 0;
+
+    if (this.walkBlend > 0) {
+      this.bob += dt * (11.5 + this.walkBlend * 1.5);
+    }
+
+    // Patting animation timer
+    let patPhase = 0;
+    let patBlend = 0;
+    if (this.patTimer > 0) {
+      this.patTimer = Math.max(0, this.patTimer - dt);
+      const progress = 1 - this.patTimer / 0.55;
+      patBlend = Math.sin(progress * Math.PI);
+      patPhase = progress * Math.PI * 3;
+    }
+
+    const breath = Math.sin(this.idleTime * 2.1);
 
     // Walk cycle — legs swing, boots ride along as children
-    const swing = this.moving ? Math.sin(this.bob) * 0.7 : 0;
-    const side = this.moving ? Math.sin(this.bob) * 0.06 : 0;
+    const swing = Math.sin(this.bob) * 0.68 * this.walkBlend;
+    const side = Math.sin(this.bob) * 0.06 * this.walkBlend;
     this.leftLeg.rotation.x = swing;
     this.rightLeg.rotation.x = -swing;
     this.leftLeg.rotation.z = 0.04;
     this.rightLeg.rotation.z = -0.04;
 
     this.leftArm.rotation.x = -swing * 0.85;
-    this.rightArm.rotation.x = swing * 0.85;
-    this.leftArm.rotation.z = 0.22;
-    this.rightArm.rotation.z = -0.22;
+    this.leftArm.rotation.z = 0.22 + breath * 0.02;
 
-    // Hip bounce + slight sway
-    const hop = this.moving ? Math.abs(Math.sin(this.bob)) * 0.05 : 0;
-    this.hips.position.y = hop;
+    // Right arm waves forward smoothly during patting
+    const walkArmX = swing * 0.85;
+    const patArmX = -1.15 + Math.sin(patPhase) * 0.35;
+    this.rightArm.rotation.x = THREE.MathUtils.lerp(walkArmX, patArmX, patBlend);
+    this.rightArm.rotation.z = THREE.MathUtils.lerp(-0.22 - breath * 0.02, -0.35, patBlend);
+
+    // Hip bounce (ONLY hips bounce — ground shadow stays firmly at y = 0.02!)
+    const hop = Math.abs(Math.sin(this.bob)) * 0.08 * this.walkBlend;
+    this.hips.position.y = hop + breath * 0.012 * (1 - this.walkBlend);
     this.hips.rotation.y = side;
-    this.hips.rotation.z = side * 0.4;
+    this.hips.rotation.z = side * 0.35;
 
-    this.torso.rotation.x = this.moving ? 0.08 : 0;
-    this.torso.rotation.z = -side * 0.5;
-    this.torso.position.y = hop * 0.4;
+    this.torso.rotation.x = 0.07 * this.walkBlend + 0.16 * patBlend;
+    this.torso.rotation.z = -side * 0.45;
+    this.torso.position.y = breath * 0.008;
+
+    // Subtle head turn toward lookTarget (nearest squishy) when close/idle
+    let desiredHeadYaw = 0;
+    if (this.lookTarget) {
+      const dx = this.lookTarget.x - this.position.x;
+      const dz = this.lookTarget.z - this.position.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0.15 && dist < 5.5) {
+        const targetWorldYaw = Math.atan2(dx, dz);
+        desiredHeadYaw = THREE.MathUtils.clamp(wrapAngle(targetWorldYaw - this.yaw), -0.55, 0.55);
+      }
+    }
+    this.headYaw += (desiredHeadYaw - this.headYaw) * (1 - Math.exp(-dt * 6));
+    this.headPivot.rotation.y = this.headYaw;
+    this.headPivot.rotation.x = 0.04 * breath * (1 - this.walkBlend) + 0.12 * patBlend;
 
     // Skirt sways opposite step
-    if (this.skirt) {
-      this.skirt.rotation.z = -side * 1.2;
-      this.skirt.rotation.x = this.moving ? Math.abs(Math.sin(this.bob)) * 0.04 : 0;
-    }
+    this.skirt.rotation.z = -side * 1.1;
+    this.skirt.rotation.x = Math.abs(Math.sin(this.bob)) * 0.04 * this.walkBlend;
 
-    // Braids sway
-    const sway = this.moving ? Math.sin(this.bob) * 0.28 : Math.sin(this.bob * 0.25) * 0.06;
-    this.leftBraid.rotation.z = 0.4 + sway * 0.55;
-    this.rightBraid.rotation.z = -0.4 - sway * 0.55;
-    this.leftBraid.rotation.x = sway * 0.35;
-    this.rightBraid.rotation.x = -sway * 0.35;
+    // Braids sway smoothly
+    const sway = Math.sin(this.bob) * 0.28 * this.walkBlend + Math.sin(this.idleTime * 1.8) * 0.05;
+    this.leftBraid.rotation.z = 0.4 + sway * 0.52;
+    this.rightBraid.rotation.z = -0.4 - sway * 0.52;
+    this.leftBraid.rotation.x = sway * 0.32;
+    this.rightBraid.rotation.x = -sway * 0.32;
 
     this.syncMesh();
   }
 
   private syncMesh(): void {
-    this.mesh.position.copy(this.position);
-    this.mesh.position.y = this.moving ? Math.abs(Math.sin(this.bob)) * 0.06 : 0;
+    this.mesh.position.set(this.position.x, 0, this.position.z);
     this.mesh.rotation.y = this.yaw;
+  }
+
+  dispose(): void {
+    this.scene.remove(this.mesh);
+    for (const g of this.geometries) g.dispose();
+    for (const m of this.materials) m.dispose();
+    this.geometries = [];
+    this.materials = [];
+  }
+
+  private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
+    this.geometries.push(g);
+    return g;
+  }
+
+  private trackMat<T extends THREE.Material>(m: T): T {
+    this.materials.push(m);
+    return m;
   }
 
   private buildGirlFarmerMesh(): THREE.Group {
     const g = new THREE.Group();
 
     const shadow = new THREE.Mesh(
-      new THREE.CircleGeometry(0.48, 28),
-      new THREE.MeshBasicMaterial({
-        color: 0x000000,
-        transparent: true,
-        opacity: 0.24,
-        depthWrite: false,
-      }),
+      this.trackGeo(new THREE.CircleGeometry(0.48, 28)),
+      this.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: 0x000000,
+          transparent: true,
+          opacity: 0.24,
+          depthWrite: false,
+        }),
+      ),
     );
     shadow.rotation.x = -Math.PI / 2;
     shadow.position.y = 0.02;
     shadow.scale.set(1.15, 1, 0.85);
     g.add(shadow);
 
-    const skin = new THREE.MeshStandardMaterial({
-      color: 0xffd8c4,
-      roughness: 0.45,
-      metalness: 0.02,
-    });
-    const bootMat = new THREE.MeshStandardMaterial({ color: 0x8b4a6a, roughness: 0.55 });
-    const overallMat = new THREE.MeshStandardMaterial({ color: 0x5cb86a, roughness: 0.5 });
-    const overallDark = new THREE.MeshStandardMaterial({ color: 0x3f9a50, roughness: 0.5 });
-    const blouseMat = new THREE.MeshStandardMaterial({ color: 0xffb6d0, roughness: 0.45 });
-    const hatMat = new THREE.MeshStandardMaterial({ color: 0xf0d890, roughness: 0.65 });
-    const bowMat = new THREE.MeshStandardMaterial({ color: 0xff6eb4, roughness: 0.42 });
-    const hairMat = new THREE.MeshStandardMaterial({ color: 0xc4783a, roughness: 0.62 });
-    const sockMat = new THREE.MeshStandardMaterial({ color: 0xfff0f6, roughness: 0.65 });
+    // Deduplicated shared materials
+    const skin = this.trackMat(new THREE.MeshStandardMaterial({ color: 0xffd8c4, roughness: 0.45, metalness: 0.02 }));
+    const bootMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0x8b4a6a, roughness: 0.55 }));
+    const overallMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0x5cb86a, roughness: 0.5 }));
+    const overallDark = this.trackMat(new THREE.MeshStandardMaterial({ color: 0x3f9a50, roughness: 0.5 }));
+    const blouseMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0xffb6d0, roughness: 0.45 }));
+    const hatMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0xf0d890, roughness: 0.65 }));
+    const bowMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0xff6eb4, roughness: 0.42 }));
+    const hairMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0xc4783a, roughness: 0.62 }));
+    const sockMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0xfff0f6, roughness: 0.65 }));
+    const flowerMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xff8ec8, roughness: 0.45, emissive: 0xff8ec8, emissiveIntensity: 0.12 }),
+    );
+    const centerMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0xffe066, roughness: 0.5 }));
+    const buttonMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0xff6eb4, metalness: 0.2, roughness: 0.4 }));
+    const cheekMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xff8aaa, transparent: true, opacity: 0.68, roughness: 0.5 }),
+    );
+    const freckleMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0xe8a080, roughness: 0.7 }));
+    const eyeWhiteMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.25 }));
+    const irisMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0x5a8fd4, roughness: 0.28 }));
+    const pupilMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0x1a1220, roughness: 0.2 }));
+    const shineMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xffffff }));
+    const lashMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0x2a1a30, roughness: 0.5 }));
+    const noseMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0xf0b0a0, roughness: 0.48 }));
+    const smileMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0xd06080, roughness: 0.45 }));
 
     // Hips root — everything that walks bounces from here
     this.hips = new THREE.Group();
     g.add(this.hips);
 
-    // ── Legs (hip pivot) — boots parented here so they move ──
+    // Shared leg geometries
+    const pantGeo = this.trackGeo(new THREE.CapsuleGeometry(0.105, 0.26, 6, 14));
+    const sockGeo = this.trackGeo(new THREE.SphereGeometry(0.1, 12, 10));
+    const bootGeo = this.trackGeo(new THREE.SphereGeometry(0.125, 14, 12));
+    const toeGeo = this.trackGeo(new THREE.SphereGeometry(0.08, 10, 8));
+
     this.leftLeg = new THREE.Group();
     this.rightLeg = new THREE.Group();
     this.leftLeg.position.set(-0.15, 0.72, 0);
     this.rightLeg.position.set(0.15, 0.72, 0);
 
     for (const leg of [this.leftLeg, this.rightLeg]) {
-      // thigh / pant
-      const pant = new THREE.Mesh(new THREE.CapsuleGeometry(0.105, 0.26, 6, 14), overallMat);
+      const pant = new THREE.Mesh(pantGeo, overallMat);
       pant.position.y = -0.2;
       pant.castShadow = true;
       leg.add(pant);
 
-      // sock cuff
-      const sock = new THREE.Mesh(new THREE.SphereGeometry(0.1, 12, 10), sockMat);
+      const sock = new THREE.Mesh(sockGeo, sockMat);
       sock.scale.set(1.05, 0.55, 1.05);
       sock.position.y = -0.42;
       leg.add(sock);
 
-      // boot body
-      const boot = new THREE.Mesh(new THREE.SphereGeometry(0.125, 14, 12), bootMat);
+      const boot = new THREE.Mesh(bootGeo, bootMat);
       boot.scale.set(1.05, 0.58, 1.35);
       boot.position.set(0, -0.55, 0.06);
       boot.castShadow = true;
       leg.add(boot);
 
-      // boot toe
-      const toe = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 8), bootMat);
+      const toe = new THREE.Mesh(toeGeo, bootMat);
       toe.scale.set(0.95, 0.55, 1.1);
       toe.position.set(0, -0.56, 0.16);
       leg.add(toe);
     }
     this.hips.add(this.leftLeg, this.rightLeg);
 
-    // ── Torso (child of hips so it rides hop) ───────────
+    // Torso
     this.torso = new THREE.Group();
     this.hips.add(this.torso);
 
-    // Soft flared skirt — sphere-ish silhouette, less cylindrical “block”
     this.skirt = new THREE.Group();
     this.skirt.position.y = 0.78;
-    const skirtMain = new THREE.Mesh(new THREE.SphereGeometry(0.42, 20, 16), overallMat);
+    const skirtMain = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.42, 20, 16)), overallMat);
     skirtMain.scale.set(1.15, 0.55, 1.1);
     skirtMain.position.y = 0.02;
     skirtMain.castShadow = true;
     this.skirt.add(skirtMain);
-    // hem ruffle as soft torus
-    const hem = new THREE.Mesh(new THREE.TorusGeometry(0.4, 0.05, 8, 24), overallDark);
+    const hem = new THREE.Mesh(this.trackGeo(new THREE.TorusGeometry(0.4, 0.05, 8, 24)), overallDark);
     hem.rotation.x = Math.PI / 2;
     hem.position.y = -0.12;
     this.skirt.add(hem);
-    // soft layers for volume
-    const skirtFlare = new THREE.Mesh(new THREE.SphereGeometry(0.38, 16, 12), overallMat);
+    const skirtFlare = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.38, 16, 12)), overallMat);
     skirtFlare.scale.set(1.25, 0.35, 1.2);
     skirtFlare.position.y = -0.08;
     this.skirt.add(skirtFlare);
     this.torso.add(this.skirt);
 
-    // Bodice — rounded capsule
-    const bodice = new THREE.Mesh(new THREE.CapsuleGeometry(0.3, 0.26, 8, 16), overallMat);
+    const bodice = new THREE.Mesh(this.trackGeo(new THREE.CapsuleGeometry(0.3, 0.26, 8, 16)), overallMat);
     bodice.position.y = 1.12;
     bodice.castShadow = true;
     this.torso.add(bodice);
 
-    // Bib (rounded box via scaled sphere)
-    const bib = new THREE.Mesh(new THREE.SphereGeometry(0.16, 14, 12), overallMat);
+    const bib = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.16, 14, 12)), overallMat);
     bib.scale.set(1.15, 0.95, 0.35);
     bib.position.set(0, 1.28, 0.26);
     this.torso.add(bib);
 
-    // Heart pocket
-    const pocket = new THREE.Mesh(new THREE.SphereGeometry(0.09, 12, 10), overallDark);
+    const pocket = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.09, 12, 10)), overallDark);
     pocket.scale.set(1.15, 1.0, 0.4);
     pocket.position.set(0, 1.18, 0.32);
     this.torso.add(pocket);
-    const flower = new THREE.Mesh(
-      new THREE.SphereGeometry(0.048, 10, 8),
-      new THREE.MeshStandardMaterial({
-        color: 0xff8ec8,
-        roughness: 0.45,
-        emissive: 0xff8ec8,
-        emissiveIntensity: 0.12,
-      }),
-    );
+    const flower = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.048, 10, 8)), flowerMat);
     flower.position.set(0, 1.26, 0.36);
     this.torso.add(flower);
-    const center = new THREE.Mesh(
-      new THREE.SphereGeometry(0.022, 8, 6),
-      new THREE.MeshStandardMaterial({ color: 0xffe066 }),
-    );
+    const center = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.022, 8, 6)), centerMat);
     center.position.set(0, 1.26, 0.4);
     this.torso.add(center);
 
-    // Straps
+    const strapGeo = this.trackGeo(new THREE.CapsuleGeometry(0.035, 0.28, 4, 8));
+    const btnGeo = this.trackGeo(new THREE.SphereGeometry(0.032, 10, 8));
     for (const dx of [-0.12, 0.12]) {
-      const strap = new THREE.Mesh(new THREE.CapsuleGeometry(0.035, 0.28, 4, 8), overallDark);
+      const strap = new THREE.Mesh(strapGeo, overallDark);
       strap.position.set(dx, 1.4, 0.18);
       this.torso.add(strap);
-      const btn = new THREE.Mesh(
-        new THREE.SphereGeometry(0.032, 10, 8),
-        new THREE.MeshStandardMaterial({ color: 0xff6eb4, metalness: 0.2, roughness: 0.4 }),
-      );
+      const btn = new THREE.Mesh(btnGeo, buttonMat);
       btn.position.set(dx, 1.48, 0.24);
       this.torso.add(btn);
     }
 
-    // Blouse + puffy sleeves
-    const blouse = new THREE.Mesh(new THREE.SphereGeometry(0.28, 18, 14), blouseMat);
+    const blouse = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.28, 18, 14)), blouseMat);
     blouse.position.y = 1.38;
     blouse.scale.set(1.08, 0.58, 0.95);
     blouse.castShadow = true;
     this.torso.add(blouse);
+    const puffGeo = this.trackGeo(new THREE.SphereGeometry(0.12, 14, 12));
     for (const dx of [-0.32, 0.32]) {
-      const puff = new THREE.Mesh(new THREE.SphereGeometry(0.12, 14, 12), blouseMat);
+      const puff = new THREE.Mesh(puffGeo, blouseMat);
       puff.position.set(dx, 1.36, 0);
       puff.scale.set(1.15, 0.9, 1.05);
       this.torso.add(puff);
     }
 
-    // ── Head ────────────────────────────────────────────
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.33, 24, 20), skin);
-    head.position.y = 1.8;
+    // Head pivot at neck so head turns gently toward squishies
+    this.headPivot = new THREE.Group();
+    this.headPivot.position.set(0, 1.54, 0);
+    this.torso.add(this.headPivot);
+
+    const head = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.33, 24, 20)), skin);
+    head.position.y = 0.26;
     head.castShadow = true;
-    this.torso.add(head);
+    this.headPivot.add(head);
 
-    const cheekMat = new THREE.MeshStandardMaterial({
-      color: 0xff8aaa,
-      transparent: true,
-      opacity: 0.68,
-      roughness: 0.5,
-    });
+    const cheekGeo = this.trackGeo(new THREE.SphereGeometry(0.07, 12, 10));
     for (const dx of [-0.21, 0.21]) {
-      const cheek = new THREE.Mesh(new THREE.SphereGeometry(0.07, 12, 10), cheekMat);
-      cheek.position.set(dx, 1.73, 0.22);
-      this.torso.add(cheek);
+      const cheek = new THREE.Mesh(cheekGeo, cheekMat);
+      cheek.position.set(dx, 0.19, 0.22);
+      this.headPivot.add(cheek);
     }
 
-    const freckleMat = new THREE.MeshStandardMaterial({ color: 0xe8a080, roughness: 0.7 });
+    const freckleGeo = this.trackGeo(new THREE.SphereGeometry(0.011, 6, 5));
     for (const [fx, fy] of [
-      [-0.08, 1.72],
-      [-0.12, 1.7],
-      [0.09, 1.72],
-      [0.13, 1.7],
-      [0, 1.69],
+      [-0.08, 0.18],
+      [-0.12, 0.16],
+      [0.09, 0.18],
+      [0.13, 0.16],
+      [0, 0.15],
     ] as const) {
-      const f = new THREE.Mesh(new THREE.SphereGeometry(0.011, 6, 5), freckleMat);
+      const f = new THREE.Mesh(freckleGeo, freckleMat);
       f.position.set(fx, fy, 0.32);
-      this.torso.add(f);
+      this.headPivot.add(f);
     }
 
+    const eyeWhiteGeo = this.trackGeo(new THREE.SphereGeometry(0.085, 14, 12));
+    const irisGeo = this.trackGeo(new THREE.SphereGeometry(0.052, 12, 10));
+    const pupilGeo = this.trackGeo(new THREE.SphereGeometry(0.03, 10, 8));
+    const shineGeo = this.trackGeo(new THREE.SphereGeometry(0.016, 8, 6));
+    const lashGeo = this.trackGeo(new THREE.CapsuleGeometry(0.007, 0.035, 2, 4));
     for (const dx of [-0.105, 0.105]) {
-      const white = new THREE.Mesh(
-        new THREE.SphereGeometry(0.085, 14, 12),
-        new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.25 }),
-      );
-      white.position.set(dx, 1.85, 0.27);
+      const white = new THREE.Mesh(eyeWhiteGeo, eyeWhiteMat);
+      white.position.set(dx, 0.31, 0.27);
       white.scale.set(1, 1.05, 0.55);
-      this.torso.add(white);
-      const iris = new THREE.Mesh(
-        new THREE.SphereGeometry(0.052, 12, 10),
-        new THREE.MeshStandardMaterial({ color: 0x5a8fd4, roughness: 0.28 }),
-      );
-      iris.position.set(dx, 1.85, 0.32);
-      this.torso.add(iris);
-      const pupil = new THREE.Mesh(
-        new THREE.SphereGeometry(0.03, 10, 8),
-        new THREE.MeshStandardMaterial({ color: 0x1a1220, roughness: 0.2 }),
-      );
-      pupil.position.set(dx, 1.85, 0.35);
-      this.torso.add(pupil);
-      const shine = new THREE.Mesh(
-        new THREE.SphereGeometry(0.016, 8, 6),
-        new THREE.MeshBasicMaterial({ color: 0xffffff }),
-      );
-      shine.position.set(dx + 0.014, 1.865, 0.37);
-      this.torso.add(shine);
-      const lashMat = new THREE.MeshStandardMaterial({ color: 0x2a1a30 });
+      this.headPivot.add(white);
+      const iris = new THREE.Mesh(irisGeo, irisMat);
+      iris.position.set(dx, 0.31, 0.32);
+      this.headPivot.add(iris);
+      const pupil = new THREE.Mesh(pupilGeo, pupilMat);
+      pupil.position.set(dx, 0.31, 0.35);
+      this.headPivot.add(pupil);
+      const shine = new THREE.Mesh(shineGeo, shineMat);
+      shine.position.set(dx + 0.014, 0.325, 0.37);
+      this.headPivot.add(shine);
       for (let i = 0; i < 3; i++) {
-        const lash = new THREE.Mesh(new THREE.CapsuleGeometry(0.007, 0.035, 2, 4), lashMat);
+        const lash = new THREE.Mesh(lashGeo, lashMat);
         const a = -0.4 + i * 0.4;
-        lash.position.set(dx + Math.sin(a) * 0.035, 1.92 + Math.cos(a) * 0.01, 0.3);
+        lash.position.set(dx + Math.sin(a) * 0.035, 0.38 + Math.cos(a) * 0.01, 0.3);
         lash.rotation.z = a * 0.55;
-        this.torso.add(lash);
+        this.headPivot.add(lash);
       }
     }
 
-    const nose = new THREE.Mesh(
-      new THREE.SphereGeometry(0.032, 10, 8),
-      new THREE.MeshStandardMaterial({ color: 0xf0b0a0, roughness: 0.48 }),
-    );
-    nose.position.set(0, 1.76, 0.33);
-    this.torso.add(nose);
+    const nose = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.032, 10, 8)), noseMat);
+    nose.position.set(0, 0.22, 0.33);
+    this.headPivot.add(nose);
 
-    const smile = new THREE.Mesh(
-      new THREE.TorusGeometry(0.065, 0.011, 6, 16, Math.PI),
-      new THREE.MeshStandardMaterial({ color: 0xd06080 }),
-    );
-    smile.position.set(0, 1.67, 0.31);
+    const smile = new THREE.Mesh(this.trackGeo(new THREE.TorusGeometry(0.065, 0.011, 6, 16, Math.PI)), smileMat);
+    smile.position.set(0, 0.13, 0.31);
     smile.rotation.x = Math.PI;
     smile.rotation.z = Math.PI;
-    this.torso.add(smile);
+    this.headPivot.add(smile);
 
-    // Hair volume
-    const hairTop = new THREE.Mesh(new THREE.SphereGeometry(0.36, 20, 16), hairMat);
-    hairTop.position.set(0, 1.96, -0.02);
+    const hairTop = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.36, 20, 16)), hairMat);
+    hairTop.position.set(0, 0.42, -0.02);
     hairTop.scale.set(1.1, 0.72, 1.08);
     hairTop.castShadow = true;
-    this.torso.add(hairTop);
+    this.headPivot.add(hairTop);
 
+    const sideHairGeo = this.trackGeo(new THREE.SphereGeometry(0.13, 14, 12));
     for (const dx of [-0.27, 0.27]) {
-      const side = new THREE.Mesh(new THREE.SphereGeometry(0.13, 14, 12), hairMat);
-      side.position.set(dx, 1.8, 0.04);
+      const side = new THREE.Mesh(sideHairGeo, hairMat);
+      side.position.set(dx, 0.26, 0.04);
       side.scale.set(0.72, 1.2, 0.9);
-      this.torso.add(side);
+      this.headPivot.add(side);
     }
 
+    const bangGeo = this.trackGeo(new THREE.SphereGeometry(0.115, 12, 10));
     for (const dx of [-0.12, 0, 0.12]) {
-      const bang = new THREE.Mesh(new THREE.SphereGeometry(0.115, 12, 10), hairMat);
-      bang.position.set(dx, 1.96, 0.2);
+      const bang = new THREE.Mesh(bangGeo, hairMat);
+      bang.position.set(dx, 0.42, 0.2);
       bang.scale.set(1.1, 0.55, 0.7);
-      this.torso.add(bang);
+      this.headPivot.add(bang);
     }
 
-    // Braids
+    // Braids ride with headPivot
     this.leftBraid = new THREE.Group();
     this.rightBraid = new THREE.Group();
-    this.leftBraid.position.set(-0.3, 1.82, -0.04);
-    this.rightBraid.position.set(0.3, 1.82, -0.04);
+    this.leftBraid.position.set(-0.3, 0.28, -0.04);
+    this.rightBraid.position.set(0.3, 0.28, -0.04);
+    const tipGeo = this.trackGeo(new THREE.SphereGeometry(0.05, 10, 8));
     for (const [braid, side] of [
       [this.leftBraid, -1],
       [this.rightBraid, 1],
     ] as const) {
       for (let i = 0; i < 5; i++) {
         const bead = new THREE.Mesh(
-          new THREE.SphereGeometry(0.085 - i * 0.007, 12, 10),
+          this.trackGeo(new THREE.SphereGeometry(0.085 - i * 0.007, 12, 10)),
           hairMat,
         );
         bead.position.set(side * 0.015 * i, -0.1 - i * 0.13, -0.03 * i);
         bead.castShadow = true;
         braid.add(bead);
       }
-      const tip = new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 8), bowMat);
+      const tip = new THREE.Mesh(tipGeo, bowMat);
       tip.position.set(side * 0.05, -0.78, -0.12);
       tip.scale.set(1.35, 0.7, 0.6);
       braid.add(tip);
     }
     this.leftBraid.rotation.z = 0.4;
     this.rightBraid.rotation.z = -0.4;
-    this.torso.add(this.leftBraid, this.rightBraid);
+    this.headPivot.add(this.leftBraid, this.rightBraid);
 
     // Hat
     const hatGroup = new THREE.Group();
-    hatGroup.position.set(0, 2.08, 0);
+    hatGroup.position.set(0, 0.54, 0);
     hatGroup.rotation.z = -0.06;
-    this.torso.add(hatGroup);
-    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.52, 0.04, 28), hatMat);
+    this.headPivot.add(hatGroup);
+    const brim = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.48, 0.52, 0.04, 28)), hatMat);
     brim.castShadow = true;
     hatGroup.add(brim);
-    const crown = new THREE.Mesh(new THREE.SphereGeometry(0.22, 16, 12), hatMat);
+    const crown = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.22, 16, 12)), hatMat);
     crown.scale.set(1.15, 0.75, 1.15);
     crown.position.y = 0.14;
     crown.castShadow = true;
     hatGroup.add(crown);
-    const band = new THREE.Mesh(new THREE.TorusGeometry(0.25, 0.03, 6, 24), bowMat);
+    const band = new THREE.Mesh(this.trackGeo(new THREE.TorusGeometry(0.25, 0.03, 6, 24)), bowMat);
     band.rotation.x = Math.PI / 2;
     band.position.y = 0.04;
     hatGroup.add(band);
-    const bowL = new THREE.Mesh(new THREE.SphereGeometry(0.075, 12, 10), bowMat);
+    const bowSideGeo = this.trackGeo(new THREE.SphereGeometry(0.075, 12, 10));
+    const bowL = new THREE.Mesh(bowSideGeo, bowMat);
     bowL.position.set(0.2, 0.05, 0.12);
     bowL.scale.set(1.25, 0.7, 0.5);
     hatGroup.add(bowL);
-    const bowR = new THREE.Mesh(new THREE.SphereGeometry(0.075, 12, 10), bowMat);
+    const bowR = new THREE.Mesh(bowSideGeo, bowMat);
     bowR.position.set(0.32, 0.05, 0.1);
     bowR.scale.set(1.25, 0.7, 0.5);
     hatGroup.add(bowR);
-    const bowKnot = new THREE.Mesh(new THREE.SphereGeometry(0.038, 10, 8), bowMat);
+    const bowKnot = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.038, 10, 8)), bowMat);
     bowKnot.position.set(0.26, 0.05, 0.14);
     hatGroup.add(bowKnot);
 
@@ -422,15 +556,18 @@ export class Player {
     this.rightArm = new THREE.Group();
     this.leftArm.position.set(-0.42, 1.34, 0);
     this.rightArm.position.set(0.42, 1.34, 0);
+    const sleeveGeo = this.trackGeo(new THREE.SphereGeometry(0.105, 14, 12));
+    const forearmGeo = this.trackGeo(new THREE.CapsuleGeometry(0.07, 0.18, 5, 12));
+    const handGeo = this.trackGeo(new THREE.SphereGeometry(0.085, 12, 10));
     for (const arm of [this.leftArm, this.rightArm]) {
-      const sleeve = new THREE.Mesh(new THREE.SphereGeometry(0.105, 14, 12), blouseMat);
+      const sleeve = new THREE.Mesh(sleeveGeo, blouseMat);
       sleeve.position.y = -0.02;
       sleeve.scale.set(1.2, 0.95, 1.15);
       arm.add(sleeve);
-      const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.07, 0.18, 5, 12), skin);
+      const forearm = new THREE.Mesh(forearmGeo, skin);
       forearm.position.y = -0.28;
       arm.add(forearm);
-      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.085, 12, 10), skin);
+      const hand = new THREE.Mesh(handGeo, skin);
       hand.position.y = -0.46;
       hand.castShadow = true;
       arm.add(hand);

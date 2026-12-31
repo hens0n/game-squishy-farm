@@ -1,8 +1,43 @@
-import type { Account, AccountsDb, FarmState, PlayerSettings, QuestProgress } from '../data/types';
+import { BASE_SQUISHY_CAPACITY } from '../data/catalog';
+import type {
+  Account,
+  AccountsDb,
+  DailyGoalState,
+  FarmState,
+  PlayerSettings,
+  QuestProgress,
+  TouchControlsMode,
+} from '../data/types';
 import { generateMarketOrder } from './orders';
 
 const DB_KEY = 'squishy-farm-accounts-v1';
+const DB_CORRUPT_BACKUP_KEY = 'squishy-farm-accounts-v1-corrupt-backup';
 const SESSION_KEY = 'squishy-farm-session';
+
+function storageGet(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function storageSet(key: string, value: string): boolean {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function storageRemove(key: string): void {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // ignore storage errors (private browsing / quota)
+  }
+}
 
 function emptyQuestsLocal(): QuestProgress {
   return {
@@ -16,10 +51,34 @@ function emptyQuestsLocal(): QuestProgress {
   };
 }
 
+function emptyDailyGoals(day: number): DailyGoalState {
+  return {
+    day,
+    pets: 0,
+    gathers: 0,
+    stamps: 0,
+    orders: 0,
+    claimed: {},
+  };
+}
+
+function safeMeadowCoords(): { x: number; z: number } {
+  for (let i = 0; i < 12; i++) {
+    const x = (Math.random() - 0.5) * 16;
+    const z = -5 + Math.random() * 11;
+    // Keep clear of center cottage/porch footprint
+    if (Math.hypot(x, z - 2) > 3.6) return { x, z };
+  }
+  return { x: -5.5, z: 2.5 };
+}
+
 export function defaultSettings(): PlayerSettings {
   return {
     soundEnabled: true,
+    soundVolume: 0.85,
     graphicsQuality: 'high',
+    showTouchControls: 'auto',
+    showGuide: true,
   };
 }
 
@@ -30,7 +89,7 @@ function emptyFarm(): FarmState {
     workshopLevel: 1,
     penLevel: 1,
     pastureLevel: 1,
-    maxSquishies: 8,
+    maxSquishies: BASE_SQUISHY_CAPACITY,
     squishies: [],
     totalBred: 0,
     totalCrafted: 0,
@@ -38,25 +97,78 @@ function emptyFarm(): FarmState {
     day: 1,
     collection: [],
     quests: emptyQuestsLocal(),
-    marketOrder: generateMarketOrder(1),
+    marketOrder: generateMarketOrder(1, 0),
     timeOfDay: 0.28, // morning
+    lastGatherAt: 0,
+    lastOrderSkipDay: 0,
+    dailyGoals: emptyDailyGoals(1),
+    albumMilestones: [],
   };
+}
+
+function numOr(v: unknown, fallback: number): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 }
 
 function migrateFarm(raw: Partial<FarmState> | undefined): FarmState {
   const base = emptyFarm();
   if (!raw || typeof raw !== 'object') return base;
+  const day = Math.max(1, Math.floor(numOr(raw.day, base.day)));
+  const totalCrafted = Math.max(0, Math.floor(numOr(raw.totalCrafted, 0)));
+  const totalBred = Math.max(0, Math.floor(numOr(raw.totalBred, 0)));
+  const totalSold = Math.max(0, Math.floor(numOr(raw.totalSold, 0)));
+  const rawDaily = raw.dailyGoals;
+  const dailyGoals: DailyGoalState =
+    rawDaily && typeof rawDaily === 'object' && numOr(rawDaily.day, -1) === day
+      ? {
+          day,
+          pets: Math.max(0, Math.floor(numOr(rawDaily.pets, 0))),
+          gathers: Math.max(0, Math.floor(numOr(rawDaily.gathers, 0))),
+          stamps: Math.max(0, Math.floor(numOr(rawDaily.stamps, 0))),
+          orders: Math.max(0, Math.floor(numOr(rawDaily.orders, 0))),
+          claimed:
+            rawDaily.claimed && typeof rawDaily.claimed === 'object' ? { ...rawDaily.claimed } : {},
+        }
+      : emptyDailyGoals(day);
+
+  const lastGatherAt = Math.max(0, numOr(raw.lastGatherAt, 0));
+  const lastOrderSkipDay = Math.max(0, Math.floor(numOr(raw.lastOrderSkipDay, 0)));
+  const maxSquishies = Math.max(BASE_SQUISHY_CAPACITY, Math.floor(numOr(raw.maxSquishies, BASE_SQUISHY_CAPACITY)));
+
   const farm: FarmState = {
     ...base,
     ...raw,
+    coins: Math.max(0, Math.floor(numOr(raw.coins, base.coins))),
+    materials: Math.max(0, Math.floor(numOr(raw.materials, base.materials))),
+    workshopLevel: Math.min(3, Math.max(1, Math.floor(numOr(raw.workshopLevel, 1)))),
+    penLevel: Math.min(3, Math.max(1, Math.floor(numOr(raw.penLevel, 1)))),
+    pastureLevel: Math.min(3, Math.max(1, Math.floor(numOr(raw.pastureLevel, 1)))),
+    maxSquishies,
+    totalBred,
+    totalCrafted,
+    totalSold,
+    day,
     squishies: Array.isArray(raw.squishies)
-      ? raw.squishies.map((s) => ({
-          ...s,
-          favorite: Boolean(s.favorite),
-          happiness: typeof s.happiness === 'number' ? s.happiness : 70,
-        }))
+      ? raw.squishies
+          .filter((s) => s && typeof s === 'object' && typeof s.id === 'string')
+          .map((s) => {
+            const safe = safeMeadowCoords();
+            const x = Number.isFinite(s.x) ? s.x : safe.x;
+            const z = Number.isFinite(s.z) ? s.z : safe.z;
+            return {
+              ...s,
+              x,
+              z,
+              age: Math.max(0, Math.floor(numOr(s.age, 0))),
+              generation: Math.max(1, Math.floor(numOr(s.generation, 1))),
+              favorite: Boolean(s.favorite),
+              happiness: Math.min(100, Math.max(0, numOr(s.happiness, 70))),
+            };
+          })
       : [],
-    collection: Array.isArray(raw.collection) ? raw.collection : [],
+    collection: Array.isArray(raw.collection)
+      ? raw.collection.filter((k): k is string => typeof k === 'string')
+      : [],
     quests: raw.quests
       ? {
           craft: Boolean(raw.quests.craft),
@@ -65,17 +177,55 @@ function migrateFarm(raw: Partial<FarmState> | undefined): FarmState {
           craftAgain: Boolean(raw.quests.craftAgain),
           breed: Boolean(raw.quests.breed),
           dismissed: Boolean(raw.quests.dismissed),
-          celebrated: raw.quests.celebrated ?? {},
+          celebrated:
+            raw.quests.celebrated && typeof raw.quests.celebrated === 'object'
+              ? { ...raw.quests.celebrated }
+              : {},
         }
       : emptyQuestsLocal(),
-    marketOrder: raw.marketOrder ?? generateMarketOrder(raw.day ?? 1),
-    timeOfDay: typeof raw.timeOfDay === 'number' ? raw.timeOfDay : 0.28,
+    marketOrder:
+      raw.marketOrder && typeof raw.marketOrder === 'object'
+        ? raw.marketOrder
+        : generateMarketOrder(day, totalCrafted),
+    timeOfDay: ((numOr(raw.timeOfDay, 0.28) % 1) + 1) % 1,
+    lastGatherAt,
+    lastOrderSkipDay,
+    dailyGoals,
+    albumMilestones: Array.isArray(raw.albumMilestones)
+      ? raw.albumMilestones.filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
+      : [],
   };
+
   // Infer early quests for legacy saves
   if (farm.totalCrafted >= 1) farm.quests.craft = true;
   if (farm.totalCrafted >= 2) farm.quests.craftAgain = true;
   if (farm.totalBred >= 1) farm.quests.breed = true;
+  if (farm.totalCrafted >= 2 || farm.totalBred >= 1 || farm.totalSold >= 1) {
+    farm.quests.pet = true;
+  }
+  if (farm.lastGatherAt && farm.lastGatherAt > 0) {
+    farm.quests.gather = true;
+  } else if (farm.pastureLevel > 1 || farm.totalCrafted >= 2 || farm.totalBred >= 1) {
+    farm.quests.gather = true;
+  }
   return farm;
+}
+
+function normalizeSettings(raw: Partial<PlayerSettings> | undefined): PlayerSettings {
+  const base = defaultSettings();
+  if (!raw || typeof raw !== 'object') return base;
+  const vol = numOr(raw.soundVolume, base.soundVolume ?? 0.85);
+  const touch: TouchControlsMode =
+    raw.showTouchControls === 'on' || raw.showTouchControls === 'off' || raw.showTouchControls === 'auto'
+      ? raw.showTouchControls
+      : 'auto';
+  return {
+    soundEnabled: raw.soundEnabled !== false,
+    soundVolume: Math.min(1, Math.max(0, vol)),
+    graphicsQuality: raw.graphicsQuality === 'low' ? 'low' : 'high',
+    showTouchControls: touch,
+    showGuide: raw.showGuide !== false,
+  };
 }
 
 function migrateAccount(raw: Account): Account {
@@ -83,39 +233,64 @@ function migrateAccount(raw: Account): Account {
     username: raw.username,
     passwordHash: raw.passwordHash ?? '',
     displayName: raw.displayName || raw.username,
-    createdAt: raw.createdAt ?? Date.now(),
+    createdAt: numOr(raw.createdAt, Date.now()),
     farm: migrateFarm(raw.farm),
     isGuest: Boolean(raw.isGuest),
-    settings: {
-      ...defaultSettings(),
-      ...(raw.settings ?? {}),
-    },
+    settings: normalizeSettings(raw.settings),
   };
 }
 
 function loadDb(): AccountsDb {
+  const raw = storageGet(DB_KEY);
+  if (!raw) return { version: 1, accounts: {} };
   try {
-    const raw = localStorage.getItem(DB_KEY);
-    if (!raw) return { version: 1, accounts: {} };
     const parsed = JSON.parse(raw) as AccountsDb;
-    if (parsed.version !== 1 || !parsed.accounts) return { version: 1, accounts: {} };
+    if (!parsed || parsed.version !== 1 || !parsed.accounts || typeof parsed.accounts !== 'object') {
+      storageSet(DB_CORRUPT_BACKUP_KEY, raw);
+      return { version: 1, accounts: {} };
+    }
     return parsed;
   } catch {
+    storageSet(DB_CORRUPT_BACKUP_KEY, raw);
     return { version: 1, accounts: {} };
   }
 }
 
 function saveDb(db: AccountsDb): void {
-  localStorage.setItem(DB_KEY, JSON.stringify(db));
+  storageSet(DB_KEY, JSON.stringify(db));
 }
 
-/** Tiny non-crypto hash — local kids game only */
+function fallbackHashPassword(password: string, salt: string): string {
+  const input = `${salt}::${password}::squishy`;
+  let h1 = 0x811c9dc5 >>> 0; // FNV-1a
+  let h2 = 5381 >>> 0; // DJB2
+  for (let round = 0; round < 64; round++) {
+    for (let i = 0; i < input.length; i++) {
+      const ch = input.charCodeAt(i);
+      h1 ^= ch;
+      h1 = Math.imul(h1, 0x01000193) >>> 0;
+      h2 = (Math.imul(h2, 33) ^ ch) >>> 0;
+    }
+    h1 ^= round;
+    h2 = Math.imul(h2 ^ h1, 0x85ebca6b) >>> 0;
+  }
+  return `fb:${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
+/** Tiny local hash — SHA-256 when WebCrypto is available, deterministic fallback on LAN HTTP. */
 export async function hashPassword(password: string, salt: string): Promise<string> {
-  const data = new TextEncoder().encode(`${salt}::${password}::squishy`);
-  const buf = await crypto.subtle.digest('SHA-256', data);
-  return Array.from(new Uint8Array(buf))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
+  if (typeof crypto !== 'undefined' && crypto.subtle && typeof crypto.subtle.digest === 'function') {
+    try {
+      const data = new TextEncoder().encode(`${salt}::${password}::squishy`);
+      const buf = await crypto.subtle.digest('SHA-256', data);
+      return Array.from(new Uint8Array(buf))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    } catch {
+      return fallbackHashPassword(password, salt);
+    }
+  }
+  return fallbackHashPassword(password, salt);
 }
 
 export function listUsernames(): string[] {
@@ -202,13 +377,20 @@ export function createGuestProfile(
   return { ok: true, account };
 }
 
-export function openProfile(username: string): { ok: true; account: Account } | { ok: false; error: string } {
-  const account = getAccount(username);
-  if (!account) return { ok: false, error: 'Profile not found.' };
+export function openProfile(
+  username: string,
+): { ok: true; account: Account } | { ok: false; error: string } {
+  const key = username.trim().toLowerCase();
+  const db = loadDb();
+  const raw = db.accounts[key];
+  if (!raw) return { ok: false, error: 'Profile not found.' };
+  const account = migrateAccount(raw);
   // Guests always open; password accounts need login
   if (!account.isGuest && account.passwordHash) {
     return { ok: false, error: 'password_required' };
   }
+  db.accounts[account.username] = account;
+  saveDb(db);
   setSession(account.username);
   return { ok: true, account };
 }
@@ -228,8 +410,10 @@ export async function loginAccount(
     saveDb(db);
     return { ok: true, account };
   }
-  const passwordHash = await hashPassword(password, name);
-  if (passwordHash !== account.passwordHash) {
+  const expected = account.passwordHash.startsWith('fb:')
+    ? fallbackHashPassword(password, name)
+    : await hashPassword(password, name);
+  if (expected !== account.passwordHash) {
     return { ok: false, error: 'Wrong password.' };
   }
   setSession(name);
@@ -239,12 +423,12 @@ export async function loginAccount(
 }
 
 export function setSession(username: string | null): void {
-  if (username) localStorage.setItem(SESSION_KEY, username);
-  else localStorage.removeItem(SESSION_KEY);
+  if (username) storageSet(SESSION_KEY, username);
+  else storageRemove(SESSION_KEY);
 }
 
 export function getSessionUsername(): string | null {
-  return localStorage.getItem(SESSION_KEY);
+  return storageGet(SESSION_KEY);
 }
 
 export function getAccount(username: string): Account | null {
@@ -264,13 +448,14 @@ export function logout(): void {
 }
 
 export function deleteAccount(username: string): void {
+  const key = username.trim().toLowerCase();
   const db = loadDb();
-  delete db.accounts[username.trim().toLowerCase()];
+  delete db.accounts[key];
   saveDb(db);
-  if (getSessionUsername() === username.trim().toLowerCase()) setSession(null);
+  if (getSessionUsername() === key) setSession(null);
 }
 
 export function updateSettings(account: Account, patch: Partial<PlayerSettings>): void {
-  account.settings = { ...defaultSettings(), ...account.settings, ...patch };
+  account.settings = normalizeSettings({ ...defaultSettings(), ...account.settings, ...patch });
   saveAccount(account);
 }

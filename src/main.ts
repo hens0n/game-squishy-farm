@@ -33,9 +33,22 @@ async function boot() {
         <p class="tagline">Growing the farm…</p>
       </div>
     </div>`;
-  await Promise.all([preloadGameArt(), preloadModels(), preloadEnvironment()]);
-  const app = new App(root);
-  app.start();
+
+  try {
+    await Promise.all([preloadGameArt(), preloadModels(), preloadEnvironment()]);
+    const app = new App(root);
+    app.start();
+  } catch (err) {
+    console.error('Failed to boot Squishy Farm:', err);
+    root.innerHTML = `
+      <div class="auth-screen">
+        <div class="auth-card" style="text-align:center">
+          <h1>Squishy Farm</h1>
+          <p class="tagline">Oops — something went wrong while growing the farm.</p>
+          <button type="button" class="btn primary big" onclick="location.reload()">Try again</button>
+        </div>
+      </div>`;
+  }
 }
 
 boot();

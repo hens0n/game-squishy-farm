@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { ZONE_DEFS } from '../data/catalog';
+import type { GraphicsQuality, WorldObstacle } from '../data/types';
 import { getEnvTexture } from './assets';
+import { disposeEnvironment } from './env';
 import {
   BUSH_KEYS,
   FENCE_KEYS,
@@ -11,26 +13,75 @@ import {
   PATH_KEYS,
   ROCK_KEYS,
   TREE_KEYS,
+  computeNormalizedScale,
+  getInstancingParts,
+  getModelMeta,
   hasModel,
-  placeAny,
   placeFirst,
   placeModel,
   type ModelKey,
+  type PlaceOpts,
 } from './models';
 import {
-  makeGrassTexture,
+  makeGlowSpriteTexture,
+  makeGrassTextureWithRepeat,
   makeLeavesTexture,
-  makePathTexture,
-  makeSkyTexture,
+  makePathTextureWithRepeat,
+  makeSmokeTexture,
   makeStuccoTexture,
   makeWoodTexture,
 } from './textures';
 
-/** Deterministic-ish scatter (avoids Math.random thrash on rebuild) */
+/** Walkable world radius exported for player & squishy bounds. */
+export const WORLD_RADIUS = 29;
+
+/** Deterministic scatter (avoids Math.random thrash on rebuild). */
 function hash2(i: number, salt = 0): number {
   const x = Math.sin(i * 127.1 + salt * 311.7) * 43758.5453;
   return x - Math.floor(x);
 }
+
+const ZONE_COLORS: Record<string, number> = {
+  workshop: 0xffb070,
+  breeding: 0xff8ec8,
+  market: 0xffd700,
+  pasture: 0x7ef0c8,
+};
+
+// Reusable scratch objects — zero per-frame allocations
+const _skyTop = new THREE.Color();
+const _skyMid = new THREE.Color();
+const _skyHorizon = new THREE.Color();
+const _sunColor = new THREE.Color();
+const _fogColor = new THREE.Color();
+const _sunDir = new THREE.Vector3();
+const _hemiDay = new THREE.Color(0xfff4e8);
+const _hemiNight = new THREE.Color(0x9cb4e8);
+const _groundDay = new THREE.Color(0x4a8a48);
+const _groundNight = new THREE.Color(0x1a2c3e);
+
+// Sky palette stops (day / sunset / night)
+const _dayTop = new THREE.Color(0x4ca6ec);
+const _dayMid = new THREE.Color(0x8fd2f8);
+const _dayHorizon = new THREE.Color(0xfff0d8);
+const _duskTop = new THREE.Color(0x3a3b7c);
+const _duskMid = new THREE.Color(0xc96f8f);
+const _duskHorizon = new THREE.Color(0xffb478);
+const _nightTop = new THREE.Color(0x0c1028);
+const _nightMid = new THREE.Color(0x1a2048);
+const _nightHorizon = new THREE.Color(0x2a2f5e);
+const _sunDayCol = new THREE.Color(0xfff4d6);
+const _sunDuskCol = new THREE.Color(0xff9f5c);
+const _sunNightCol = new THREE.Color(0xd8e4ff);
+const _fogDay = new THREE.Color(0xcde6f6);
+const _fogDusk = new THREE.Color(0xebb8a8);
+const _fogNight = new THREE.Color(0x181c38);
+
+const _tmpMat4 = new THREE.Matrix4();
+const _tmpQuat = new THREE.Quaternion();
+const _tmpPos = new THREE.Vector3();
+const _tmpScale = new THREE.Vector3();
+const _tmpEuler = new THREE.Euler();
 
 export type WorldHandles = {
   ground: THREE.Mesh;
@@ -43,315 +94,745 @@ export type WorldHandles = {
   pinkFill: THREE.PointLight;
   sky: THREE.Mesh;
   sparkles: THREE.Object3D;
+  obstacles: WorldObstacle[];
+  zonePickables: THREE.Object3D[];
+  /** Internal handles for smooth quality & time-of-day control */
+  _worldGroup: THREE.Group;
+  _detailGroup: THREE.Group;
+  _butterflies: THREE.Points;
+  _smokeGroup: THREE.Group;
+  _lanternHalos: THREE.Sprite[];
+  _lanternBulbs: THREE.Mesh[];
+  _pondMat: THREE.ShaderMaterial | null;
+  _skyMat: THREE.ShaderMaterial;
+  _campfireHalo: THREE.Sprite | null;
+  _workshopLight: THREE.PointLight;
+  _marketLight: THREE.PointLight;
+  _ownedTextures: THREE.Texture[];
+  _quality: GraphicsQuality;
+  _disposed: boolean;
+  dispose(): void;
 };
 
-const ZONE_COLORS: Record<string, number> = {
-  workshop: 0xffb070,
-  breeding: 0xff8ec8,
-  market: 0xffd700,
-  pasture: 0x7ef0c8,
-};
+interface PlacementEntry {
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  scale: number;
+  castShadow: boolean;
+  receiveShadow: boolean;
+}
+
+/** Collects repeated GLB placements and flushes them as InstancedMesh draw calls. */
+class InstancedBatcher {
+  private buckets = new Map<ModelKey, PlacementEntry[]>();
+
+  add(key: ModelKey, x: number, z: number, opts: PlaceOpts = {}): boolean {
+    const meta = getModelMeta(key);
+    if (!meta || meta.instancingParts.length === 0) return false;
+    const scale = computeNormalizedScale(key, opts);
+    const seat = opts.seatOnGround ?? true;
+    const y = (opts.y ?? 0) + (seat ? -meta.minY * scale : 0);
+    const rotY = opts.randomYaw ? Math.random() * Math.PI * 2 : (opts.rotY ?? 0);
+    let list = this.buckets.get(key);
+    if (!list) {
+      list = [];
+      this.buckets.set(key, list);
+    }
+    list.push({
+      x,
+      y,
+      z,
+      rotY,
+      scale,
+      castShadow: opts.castShadow ?? true,
+      receiveShadow: opts.receiveShadow ?? true,
+    });
+    return true;
+  }
+
+  addAny(
+    keys: readonly ModelKey[],
+    seed: number,
+    x: number,
+    z: number,
+    opts: PlaceOpts = {},
+  ): boolean {
+    const avail = keys.filter((k) => {
+      const m = getModelMeta(k);
+      return m != null && m.instancingParts.length > 0;
+    });
+    if (!avail.length) return false;
+    const idx = Math.floor(hash2(seed, 91) * avail.length) % avail.length;
+    const key = avail[idx]!;
+    return this.add(key, x, z, {
+      rotY: opts.rotY ?? hash2(seed, 97) * Math.PI * 2,
+      ...opts,
+    });
+  }
+
+  flush(parent: THREE.Object3D): void {
+    for (const [key, list] of this.buckets) {
+      const parts = getInstancingParts(key);
+      if (!parts.length || !list.length) continue;
+      const anyCast = list.some((p) => p.castShadow);
+      const anyReceive = list.some((p) => p.receiveShadow);
+
+      for (const part of parts) {
+        const inst = new THREE.InstancedMesh(part.geometry, part.material, list.length);
+        inst.castShadow = anyCast;
+        inst.receiveShadow = anyReceive;
+        // Mark shared GLB geometry/material so world.dispose() does NOT destroy cached assets
+        inst.userData.sharedAsset = true;
+
+        for (let i = 0; i < list.length; i++) {
+          const item = list[i]!;
+          _tmpPos.set(item.x, item.y, item.z);
+          _tmpEuler.set(0, item.rotY, 0);
+          _tmpQuat.setFromEuler(_tmpEuler);
+          _tmpScale.setScalar(item.scale);
+          _tmpMat4.compose(_tmpPos, _tmpQuat, _tmpScale);
+          _tmpMat4.multiply(part.localMatrix);
+          inst.setMatrixAt(i, _tmpMat4);
+        }
+        inst.instanceMatrix.needsUpdate = true;
+        inst.computeBoundingSphere();
+        parent.add(inst);
+      }
+    }
+    this.buckets.clear();
+  }
+}
+
+/** Coordinates kept free of random bushes/flowers/grass/rocks. */
+function isClearOfLandmarks(x: number, z: number, extraPad = 0): boolean {
+  // Spawn & central courtyard
+  if (Math.hypot(x, z - 4.6) < 4.4 + extraPad) return false;
+  // Mushroom cottage
+  if (Math.hypot(x + 8.5, z - 2.4) < 3.6 + extraPad) return false;
+  // Workshop cabin + work zone
+  if (Math.hypot(x + 12, z + 10.6) < 4.6 + extraPad) return false;
+  if (Math.hypot(x + 12, z + 8) < 3.4 + extraPad) return false;
+  // Breeding pen floor
+  if (Math.hypot(x - 12, z + 8) < 5.0 + extraPad) return false;
+  // Market stall + plaza
+  if (Math.hypot(x, z - 15.8) < 3.2 + extraPad) return false;
+  if (Math.hypot(x, z - 14) < 3.1 + extraPad) return false;
+  // Pond
+  if (Math.hypot(x / 1.35, z + 17.5) < 4.2 + extraPad) return false;
+  // Pasture zone center
+  if (Math.hypot(x, z + 9.2) < 2.2 + extraPad) return false;
+  // Campfire seating area
+  if (Math.hypot(x - 8.2, z - 4.2) < 2.8 + extraPad) return false;
+  // Main paths radiating from (0, 4.2)
+  if (distToSegment(x, z, 0, 4.2, -12, -8) < 1.55 + extraPad) return false;
+  if (distToSegment(x, z, 0, 4.2, 12, -8) < 1.55 + extraPad) return false;
+  if (distToSegment(x, z, 0, 4.2, 0, 14) < 1.55 + extraPad) return false;
+  if (distToSegment(x, z, 0, 4.2, 0, -13.5) < 1.55 + extraPad) return false;
+  return true;
+}
+
+function distToSegment(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+): number {
+  const vx = bx - ax;
+  const vz = bz - az;
+  const wx = px - ax;
+  const wz = pz - az;
+  const lenSq = vx * vx + vz * vz;
+  const t = lenSq > 0 ? THREE.MathUtils.clamp((wx * vx + wz * vz) / lenSq, 0, 1) : 0;
+  return Math.hypot(px - (ax + vx * t), pz - (az + vz * t));
+}
+
+// ─── Sky Shader ─────────────────────────────────────────
+
+function createSkyDome(): { mesh: THREE.Mesh; material: THREE.ShaderMaterial } {
+  const material = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    uniforms: {
+      uTime: { value: 0 },
+      uTopColor: { value: _dayTop.clone() },
+      uMidColor: { value: _dayMid.clone() },
+      uHorizonColor: { value: _dayHorizon.clone() },
+      uSunDir: { value: new THREE.Vector3(0.5, 0.55, 0.25).normalize() },
+      uSunColor: { value: _sunDayCol.clone() },
+      uNightFactor: { value: 0 },
+      uSunsetFactor: { value: 0 },
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vWorldDir;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldDir = normalize(position);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uTopColor;
+      uniform vec3 uMidColor;
+      uniform vec3 uHorizonColor;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform float uNightFactor;
+      uniform float uSunsetFactor;
+      varying vec3 vWorldDir;
+
+      float hash31(vec3 p) {
+        p = fract(p * 0.1031);
+        p += dot(p, p.yzx + 33.33);
+        return fract((p.x + p.y) * p.z);
+      }
+
+      void main() {
+        vec3 d = normalize(vWorldDir);
+        float h = clamp(d.y, 0.0, 1.0);
+
+        // Smooth 3-stop sky gradient
+        vec3 col = mix(uHorizonColor, uMidColor, smoothstep(0.0, 0.36, h));
+        col = mix(col, uTopColor, smoothstep(0.28, 0.92, h));
+
+        // Soft warm horizon bloom near sun
+        float sunDot = dot(d, normalize(uSunDir));
+        float sunHalo = pow(max(sunDot, 0.0), 8.0) * (0.28 + uSunsetFactor * 0.42);
+        float sunDisc = smoothstep(0.9965, 0.9992, sunDot) * (1.0 - uNightFactor * 0.85);
+        col += uSunColor * (sunHalo + sunDisc * 1.15);
+
+        // Soft crescent moon opposite the sun at dusk/night
+        if (uNightFactor > 0.05) {
+          vec3 moonDir = normalize(-uSunDir + vec3(0.0, 0.25, 0.0));
+          float moonDot = dot(d, moonDir);
+          float moonGlow = pow(max(moonDot, 0.0), 18.0) * 0.32 * uNightFactor;
+          float moonDisc = smoothstep(0.9972, 0.9986, moonDot);
+          // Carve crescent
+          vec3 carveDir = normalize(moonDir + vec3(0.032, 0.022, 0.0));
+          float carve = smoothstep(0.9972, 0.9984, dot(d, carveDir));
+          float crescent = clamp(moonDisc - carve, 0.0, 1.0) * uNightFactor;
+          col += vec3(0.82, 0.89, 1.0) * (moonGlow + crescent * 0.95);
+
+          // Procedural twinkling stars above horizon
+          if (h > 0.08) {
+            vec3 cell = floor(d * 180.0);
+            float n = hash31(cell);
+            if (n > 0.992) {
+              float twinkle = 0.55 + 0.45 * sin(uTime * (2.0 + n * 4.0) + n * 97.0);
+              float fade = smoothstep(0.08, 0.28, h);
+              float b = smoothstep(0.992, 0.999, n) * twinkle * fade * uNightFactor;
+              col += mix(vec3(1.0, 0.96, 0.88), vec3(0.82, 0.92, 1.0), fract(n * 19.0)) * b * 1.25;
+            }
+          }
+        }
+
+        // Below horizon gently matches horizon haze
+        col = mix(uHorizonColor * 0.92, col, smoothstep(-0.08, 0.02, d.y));
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(115, 48, 32), material);
+  mesh.renderOrder = -10;
+  return { mesh, material };
+}
+
+// ─── Pond Water Shader ──────────────────────────────────
+
+function createPondShaderMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: {
+      uTime: { value: 0 },
+      uShallowColor: { value: new THREE.Color(0x7be6e0) },
+      uDeepColor: { value: new THREE.Color(0x2d8bc9) },
+      uSparkleColor: { value: new THREE.Color(0xffffff) },
+      uNightFactor: { value: 0 },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      void main() {
+        vUv = uv;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uShallowColor;
+      uniform vec3 uDeepColor;
+      uniform vec3 uSparkleColor;
+      uniform float uNightFactor;
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+
+      void main() {
+        vec2 p = vUv * 2.0 - 1.0;
+        float dist = length(p);
+        float edgeAlpha = 1.0 - smoothstep(0.76, 1.0, dist);
+        if (edgeAlpha <= 0.005) discard;
+
+        // Concentric + drifting cozy water ripples
+        float r1 = sin(dist * 22.0 - uTime * 1.9);
+        float r2 = sin(vWorldPos.x * 2.4 + uTime * 1.1) * cos(vWorldPos.z * 2.6 - uTime * 0.9);
+        float caustic = pow(max(0.0, 0.5 + 0.25 * r1 + 0.25 * r2), 3.0);
+
+        // Shallow turquoise rim to deeper sapphire center
+        float depth = smoothstep(0.95, 0.15, dist);
+        vec3 base = mix(uShallowColor, uDeepColor, depth);
+
+        // Soft shoreline foam line
+        float foam = smoothstep(0.72, 0.84, dist) * (1.0 - smoothstep(0.84, 0.96, dist));
+        foam *= 0.45 + 0.35 * sin(dist * 28.0 - uTime * 2.4 + vWorldPos.x * 2.0);
+
+        vec3 col = base + uSparkleColor * caustic * (0.18 + (1.0 - uNightFactor) * 0.14);
+        col = mix(col, vec3(0.92, 0.99, 1.0), foam * 0.55);
+
+        // Gentle specular glint
+        float glint = smoothstep(0.93, 0.995, sin(vWorldPos.x * 4.5 + uTime * 1.4) * sin(vWorldPos.z * 4.2 - uTime * 1.7));
+        col += uSparkleColor * glint * 0.45 * (1.0 - uNightFactor * 0.55);
+
+        // Soft moonlit dim at night
+        col *= mix(1.0, 0.52, uNightFactor);
+
+        float alpha = edgeAlpha * mix(0.66, 0.88, depth);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+}
+
+// ─── Build World ────────────────────────────────────────
 
 export function buildWorld(scene: THREE.Scene): WorldHandles {
   const animatables: THREE.Object3D[] = [];
+  const obstacles: WorldObstacle[] = [];
+  const zonePickables: THREE.Object3D[] = [];
+  const lanternHalos: THREE.Sprite[] = [];
+  const lanternBulbs: THREE.Mesh[] = [];
+  const ownedTextures: THREE.Texture[] = [];
 
-  // ── Sky dome ──────────────────────────────────────────
-  const skyTex = makeSkyTexture();
-  const sky = new THREE.Mesh(
-    new THREE.SphereGeometry(110, 64, 40),
-    new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, depthWrite: false }),
-  );
-  scene.add(sky);
-  scene.background = new THREE.Color(0x7ec8f0);
-  scene.fog = new THREE.FogExp2(0xc8e4f5, 0.0085);
+  const worldGroup = new THREE.Group();
+  worldGroup.name = 'worldRoot';
+  scene.add(worldGroup);
 
-  // ── Lights — warm golden hour farm ────────────────────
+  const detailGroup = new THREE.Group();
+  detailGroup.name = 'worldDetail';
+  worldGroup.add(detailGroup);
+
+  const batcher = new InstancedBatcher();
+  const detailBatcher = new InstancedBatcher();
+
+  // ── Sky dome shader ───────────────────────────────────
+  const { mesh: sky, material: skyMat } = createSkyDome();
+  worldGroup.add(sky);
+  scene.background = new THREE.Color(0x88ccf6);
+  scene.fog = new THREE.FogExp2(0xcde6f6, 0.0072);
+
+  // ── Lights — cozy golden hour, only 3 PointLights ─────
   const hemi = new THREE.HemisphereLight(0xfff4e8, 0x4a8a48, 0.72);
-  scene.add(hemi);
+  worldGroup.add(hemi);
 
-  const sun = new THREE.DirectionalLight(0xfff0d8, 2.05);
+  const sun = new THREE.DirectionalLight(0xfff0d8, 2.0);
   sun.position.set(28, 38, 16);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
   sun.shadow.camera.near = 2;
   sun.shadow.camera.far = 100;
-  sun.shadow.camera.left = -48;
-  sun.shadow.camera.right = 48;
-  sun.shadow.camera.top = 48;
-  sun.shadow.camera.bottom = -48;
-  sun.shadow.bias = -0.00025;
+  sun.shadow.camera.left = -44;
+  sun.shadow.camera.right = 44;
+  sun.shadow.camera.top = 44;
+  sun.shadow.camera.bottom = -44;
+  sun.shadow.bias = -0.0003;
   sun.shadow.normalBias = 0.04;
   sun.shadow.radius = 2.5;
-  scene.add(sun);
-  scene.add(sun.target);
+  worldGroup.add(sun);
+  worldGroup.add(sun.target);
 
   const fill = new THREE.DirectionalLight(0xa8c8ff, 0.42);
   fill.position.set(-22, 14, -14);
-  scene.add(fill);
+  worldGroup.add(fill);
 
-  const rim = new THREE.DirectionalLight(0xffb8d8, 0.38);
+  const rim = new THREE.DirectionalLight(0xffb8d8, 0.36);
   rim.position.set(0, 8, -24);
-  scene.add(rim);
+  worldGroup.add(rim);
 
-  const pinkFill = new THREE.PointLight(0xffb0d0, 0.55, 50, 2);
-  pinkFill.position.set(0, 5, 0);
-  scene.add(pinkFill);
+  // Budgeted 3 warm hero PointLights
+  const pinkFill = new THREE.PointLight(0xffc2d8, 0.55, 36, 2);
+  pinkFill.position.set(0, 5.2, 1.5);
+  worldGroup.add(pinkFill);
 
-  const porch = new THREE.PointLight(0xffe0a8, 0.45, 22, 2);
-  porch.position.set(0, 3.4, 3.8);
-  scene.add(porch);
+  const workshopLight = new THREE.PointLight(0xffb26b, 0.65, 18, 2);
+  workshopLight.position.set(-12, 3.4, -7.8);
+  worldGroup.add(workshopLight);
 
-  // warm workshop glow
-  const barnLight = new THREE.PointLight(0xffb070, 0.55, 16, 2);
-  barnLight.position.set(-12, 3.2, -8);
-  scene.add(barnLight);
+  const marketLight = new THREE.PointLight(0xffd278, 0.6, 16, 2);
+  marketLight.position.set(0, 3.6, 14.0);
+  worldGroup.add(marketLight);
 
-  // market lantern
-  const marketLight = new THREE.PointLight(0xffd080, 0.5, 14, 2);
-  marketLight.position.set(0, 3.5, 14);
-  scene.add(marketLight);
-
-  // ── Ground ────────────────────────────────────────────
-  const grassTex = makeGrassTexture();
+  // ── Ground & Tailored Grass Repeat (zero z-fighting) ──
+  const groundTex = makeGrassTextureWithRepeat(14, 14);
+  ownedTextures.push(groundTex);
   const ground = new THREE.Mesh(
     new THREE.CircleGeometry(46, 96),
     new THREE.MeshStandardMaterial({
-      map: grassTex,
-      roughness: 0.92,
+      map: groundTex,
+      roughness: 0.94,
       metalness: 0,
-      color: 0xe8f8d8,
+      color: 0xe6f8d4,
     }),
   );
   ground.rotation.x = -Math.PI / 2;
+  ground.position.y = 0;
   ground.receiveShadow = true;
-  scene.add(ground);
+  worldGroup.add(ground);
 
-  // darker outer meadow
+  // darker outer rolling meadow skirt
   const outer = new THREE.Mesh(
-    new THREE.RingGeometry(40, 58, 72),
+    new THREE.RingGeometry(40, 72, 72),
     new THREE.MeshStandardMaterial({
-      color: 0x3d8a42,
+      color: 0x3f8f46,
       roughness: 1,
       side: THREE.DoubleSide,
     }),
   );
   outer.rotation.x = -Math.PI / 2;
-  outer.position.y = -0.03;
+  outer.position.y = -0.04;
   outer.receiveShadow = true;
-  scene.add(outer);
+  worldGroup.add(outer);
 
-  // soft rolling hills at horizon
-  for (let i = 0; i < 10; i++) {
-    const a = (i / 10) * Math.PI * 2 + 0.15;
-    const r = 44 + hash2(i, 1) * 6;
+  // ── Soft rolling hills framing the horizon ────────────
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2 + 0.12;
+    const r = 52 + hash2(i, 1) * 8;
+    const width = 26 + hash2(i, 2) * 14;
     if (
-      !placeModel(scene, 'kHills', Math.cos(a) * r, Math.sin(a) * r, {
-        scale: 1.4 + hash2(i, 2) * 0.8,
-        rotY: a + Math.PI,
-        y: -0.4,
+      !batcher.add('kHills', Math.cos(a) * r, Math.sin(a) * r, {
+        targetWidth: width,
+        rotY: a + Math.PI * 0.5,
+        y: -0.6,
+        castShadow: false,
+        receiveShadow: true,
+        seatOnGround: true,
       })
     ) {
       const hill = new THREE.Mesh(
-        new THREE.SphereGeometry(4 + hash2(i) * 3, 16, 12),
-        new THREE.MeshStandardMaterial({ color: 0x4a9a48, roughness: 1 }),
+        new THREE.SphereGeometry(10 + hash2(i) * 5, 16, 12),
+        new THREE.MeshStandardMaterial({ color: 0x4b9d50, roughness: 1 }),
       );
-      hill.position.set(Math.cos(a) * r, -1.2, Math.sin(a) * r);
-      hill.scale.y = 0.35;
+      hill.position.set(Math.cos(a) * r, -1.8, Math.sin(a) * r);
+      hill.scale.set(1.5, 0.48, 1.0);
       hill.receiveShadow = true;
-      scene.add(hill);
+      worldGroup.add(hill);
     }
   }
 
-  // dirt paths to each zone
-  const pathTex = makePathTexture();
-  addPath(scene, pathTex, 0, 5, -12, -8);
-  addPath(scene, pathTex, 0, 5, 12, -8);
-  addPath(scene, pathTex, 0, 5, 0, 14);
-  addPath(scene, pathTex, 0, 5, 0, -16);
-  // stone path accents
-  addStonePathRing(scene);
+  // ── Paths radiating from central spawn courtyard (0, 4.2) ──
+  addPath(worldGroup, ownedTextures, 0, 4.2, -12, -8);
+  addPath(worldGroup, ownedTextures, 0, 4.2, 12, -8);
+  addPath(worldGroup, ownedTextures, 0, 4.2, 0, 14);
+  addPath(worldGroup, ownedTextures, 0, 4.2, 0, -13.2);
+  addStonePathStepping(batcher);
 
-  // center yard — lighter grass
+  // Central courtyard grass/plaza disc (distinct y = 0.018)
+  const yardTex = makeGrassTextureWithRepeat(2.6, 2.6);
+  ownedTextures.push(yardTex);
   const yard = new THREE.Mesh(
-    new THREE.CircleGeometry(6.2, 56),
+    new THREE.CircleGeometry(5.6, 56),
     new THREE.MeshStandardMaterial({
-      map: grassTex,
-      color: 0xd0ffb0,
-      roughness: 0.88,
+      map: yardTex,
+      color: 0xdfffae,
+      roughness: 0.9,
     }),
   );
   yard.rotation.x = -Math.PI / 2;
-  yard.position.y = 0.015;
+  yard.position.y = 0.018;
   yard.receiveShadow = true;
-  scene.add(yard);
+  worldGroup.add(yard);
 
-  // stone ring around yard
-  for (let i = 0; i < 20; i++) {
-    const a = (i / 20) * Math.PI * 2;
-    placeAny(scene, PATH_KEYS, Math.cos(a) * 6.0, Math.sin(a) * 6.0, {
-      scale: 0.55 + hash2(i, 3) * 0.25,
+  // Stone border around central courtyard
+  for (let i = 0; i < 18; i++) {
+    const a = (i / 18) * Math.PI * 2;
+    const x = Math.cos(a) * 5.45;
+    const z = 4.2 + Math.sin(a) * 5.45;
+    // Leave openings for the 4 paths
+    if (
+      distToSegment(x, z, 0, 4.2, -12, -8) < 1.2 ||
+      distToSegment(x, z, 0, 4.2, 12, -8) < 1.2 ||
+      distToSegment(x, z, 0, 4.2, 0, 14) < 1.2 ||
+      distToSegment(x, z, 0, 4.2, 0, -13.2) < 1.2
+    ) {
+      continue;
+    }
+    batcher.addAny(PATH_KEYS, 500 + i, x, z, {
+      targetWidth: 0.9 + hash2(i, 3) * 0.25,
       rotY: a,
-      y: 0.01,
+      y: 0.022,
+      castShadow: false,
+      receiveShadow: true,
     });
   }
-  placeFirst(scene, ['pfPathRound', 'kPathStoneCircle'], 0, 0, { scale: 1.35, y: 0.02 });
+  batcher.add('pfPathRound', 0, 4.2, {
+    targetWidth: 2.3,
+    y: 0.036,
+    castShadow: false,
+    receiveShadow: true,
+  });
 
-  // ── Perimeter fence (Kenney + procedural fallback) ───
-  addFence(scene);
+  // ── Perimeter fence (normalized height, r = 30.4) ────
+  addPerimeterFence(worldGroup, batcher);
 
-  // ── Forest ring ───────────────────────────────────────
+  // ── Forest ring (normalized height 4.6–7.4m, instanced!) ─
   for (let i = 0; i < 42; i++) {
-    const a = (i / 42) * Math.PI * 2 + hash2(i, 4) * 0.2;
-    const r = 26 + hash2(i, 5) * 8 + (i % 3) * 1.2;
+    const a = (i / 42) * Math.PI * 2 + (hash2(i, 4) - 0.5) * 0.14;
+    const r = 32.5 + hash2(i, 5) * 7.5 + (i % 3) * 1.4;
     const x = Math.cos(a) * r;
     const z = Math.sin(a) * r;
-    const scale = 1.15 + hash2(i, 6) * 0.55;
-    if (!placeAny(scene, TREE_KEYS, x, z, { scale, rotY: a * 1.7 })) {
-      addTree(scene, x, z, scale * 0.85);
+    const targetH = 4.8 + hash2(i, 6) * 2.6;
+    if (
+      !batcher.addAny(TREE_KEYS, 100 + i, x, z, {
+        targetHeight: targetH,
+        castShadow: true,
+        receiveShadow: true,
+      })
+    ) {
+      addFallbackTree(worldGroup, x, z, targetH / 3.8);
     }
   }
-  // closer accent grove
+  // Framing midground grove accents (outside playable courtyard)
   const accents: [number, number, number][] = [
-    [-18, 6, 1.35],
-    [17, 8, 1.2],
-    [-8, 20, 1.3],
-    [10, -22, 1.15],
-    [-20, -12, 1.25],
-    [20, -6, 1.1],
-    [-6, 12, 1.0],
-    [14, 16, 1.15],
+    [-21, 9, 5.8],
+    [20, 10, 5.4],
+    [-12, 22, 5.6],
+    [12, -23, 5.2],
+    [-22, -13, 6.0],
+    [22, -5, 5.2],
+    [-10, -24, 5.5],
+    [16, 18, 5.6],
   ];
-  for (const [x, z, s] of accents) {
-    if (!placeAny(scene, TREE_KEYS, x, z, { scale: s })) addTree(scene, x, z, s);
+  for (let i = 0; i < accents.length; i++) {
+    const [x, z, h] = accents[i]!;
+    if (
+      !batcher.addAny(TREE_KEYS, 200 + i, x, z, {
+        targetHeight: h,
+        castShadow: true,
+        receiveShadow: true,
+      })
+    ) {
+      addFallbackTree(worldGroup, x, z, h / 3.8);
+    }
+    obstacles.push({ kind: 'circle', x, z, r: 0.7 });
   }
 
-  // bushes
-  for (let i = 0; i < 48; i++) {
+  // ── Bushes (normalized height 0.75–1.35m, instanced!) ─
+  for (let i = 0; i < 42; i++) {
     const a = hash2(i, 7) * Math.PI * 2;
-    const r = 8 + hash2(i, 8) * 22;
+    const r = 9.5 + hash2(i, 8) * 19.5;
     const x = Math.cos(a) * r;
     const z = Math.sin(a) * r;
-    if (Math.hypot(x, z) < 5.5) continue;
-    if (!placeAny(scene, BUSH_KEYS, x, z, { scale: 0.85 + hash2(i, 9) * 0.55 })) {
-      addBush(scene, x, z);
+    if (!isClearOfLandmarks(x, z, 0.4)) continue;
+    const targetH = 0.78 + hash2(i, 9) * 0.52;
+    if (
+      !batcher.addAny(BUSH_KEYS, 300 + i, x, z, {
+        targetHeight: targetH,
+        castShadow: true,
+        receiveShadow: true,
+      })
+    ) {
+      addFallbackBush(worldGroup, x, z, targetH);
     }
   }
 
-  // flowers — dense beds
+  // ── Natural wildflowers (NO shadows, NO boxy planters!) ─
   for (let i = 0; i < 120; i++) {
     const a = hash2(i, 10) * Math.PI * 2;
-    const r = 3 + hash2(i, 11) * 26;
+    const r = 3.2 + hash2(i, 11) * 24.8;
     const x = Math.cos(a) * r;
     const z = Math.sin(a) * r;
-    if (!placeAny(scene, FLOWER_KEYS, x, z, { scale: 0.9 + hash2(i, 12) * 0.4 })) {
-      addFlower(scene, x, z);
+    if (!isClearOfLandmarks(x, z, -0.35)) continue;
+    const targetH = 0.34 + hash2(i, 12) * 0.22;
+    if (
+      !detailBatcher.addAny(FLOWER_KEYS, 400 + i, x, z, {
+        targetHeight: targetH,
+        castShadow: false,
+        receiveShadow: false,
+      })
+    ) {
+      addFallbackFlower(detailGroup, x, z, i);
     }
   }
 
-  // grass tufts
-  for (let i = 0; i < 140; i++) {
+  // ── Grass tufts (NO shadows, detail group for low-quality toggle!) ─
+  for (let i = 0; i < 130; i++) {
     const a = hash2(i, 13) * Math.PI * 2;
-    const r = 2 + hash2(i, 14) * 32;
+    const r = 4.0 + hash2(i, 14) * 24.5;
     const x = Math.cos(a) * r;
     const z = Math.sin(a) * r;
-    if (!placeAny(scene, GRASS_KEYS, x, z, { scale: 0.7 + hash2(i, 15) * 0.5 })) {
-      addGrassTuft(scene, x, z);
+    if (!isClearOfLandmarks(x, z, -0.2)) continue;
+    const targetH = 0.3 + hash2(i, 15) * 0.24;
+    if (
+      !detailBatcher.addAny(GRASS_KEYS, 600 + i, x, z, {
+        targetHeight: targetH,
+        castShadow: false,
+        receiveShadow: false,
+      })
+    ) {
+      addFallbackGrassTuft(detailGroup, x, z, i);
     }
   }
 
-  // rocks along perimeter
-  for (let i = 0; i < 28; i++) {
-    const a = (i / 28) * Math.PI * 2 + 0.1;
-    const r = 31 + hash2(i, 16) * 5;
-    placeAny(scene, ROCK_KEYS, Math.cos(a) * r, Math.sin(a) * r, {
-      scale: 0.9 + hash2(i, 17) * 0.8,
+  // ── Rocks along outer perimeter ───────────────────────
+  for (let i = 0; i < 24; i++) {
+    const a = (i / 24) * Math.PI * 2 + 0.1;
+    const r = 28.6 + hash2(i, 16) * 2.2;
+    batcher.addAny(ROCK_KEYS, 700 + i, Math.cos(a) * r, Math.sin(a) * r, {
+      targetHeight: 0.65 + hash2(i, 17) * 0.7,
+      castShadow: false,
+      receiveShadow: true,
     });
   }
 
-  // ── Crop fields (pasture / workshop side) ─────────────
-  addCropField(scene, -18, -16, 0.4);
-  addCropField(scene, 16, -18, -0.5);
-  addCropField(scene, 18, 8, 1.1);
+  // ── Tidy crop fields (spaced kDirtSingle rows!) ───────
+  addCropField(batcher, -19.5, -17.5, 0.32);
+  addCropField(batcher, 18.5, -18.5, -0.42);
+  addCropField(batcher, 20.5, 6.5, 1.05);
 
-  // ── Floating clouds ───────────────────────────────────
-  for (let i = 0; i < 12; i++) {
-    const cloud = makeCloudMesh();
-    cloud.position.set((hash2(i, 20) - 0.5) * 80, 16 + hash2(i, 21) * 10, (hash2(i, 22) - 0.5) * 80);
-    cloud.userData.drift = 0.12 + hash2(i, 23) * 0.28;
+  // ── Floating cozy clouds (bob smoothly around baseY!) ─
+  for (let i = 0; i < 10; i++) {
+    const cloud = makeCloudMesh(i);
+    const baseY = 17 + hash2(i, 21) * 9;
+    cloud.position.set(
+      (hash2(i, 20) - 0.5) * 78,
+      baseY,
+      (hash2(i, 22) - 0.5) * 78,
+    );
+    cloud.userData.drift = 0.1 + hash2(i, 23) * 0.2;
     cloud.userData.baseX = cloud.position.x;
-    scene.add(cloud);
+    cloud.userData.baseY = baseY;
+    cloud.userData.phase = hash2(i, 24) * Math.PI * 2;
+    worldGroup.add(cloud);
     animatables.push(cloud);
   }
 
-  // ── Buildings ─────────────────────────────────────────
+  // ── Zone Markers & Invisible Click Pickables ──────────
   const markers = new THREE.Group();
-  scene.add(markers);
+  markers.name = 'zoneMarkers';
+  worldGroup.add(markers);
 
-  addWorkshop(scene, -12, -8);
-  addPen(scene, 12, -8, animatables);
-  addMarket(scene, 0, 14, animatables);
-  addPond(scene, 0, -16, animatables);
-  addFarmhouse(scene, 0, 2);
-  addYardProps(scene);
-  addAmbientDressing(scene);
-
-  // zone floor markers — colored, soft glow
   for (const zone of ZONE_DEFS) {
     const color = ZONE_COLORS[zone.id] ?? 0xffffff;
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(zone.radius - 0.22, zone.radius + 0.08, 56),
-      new THREE.MeshBasicMaterial({
-        color,
-        transparent: true,
-        opacity: 0.62,
-        side: THREE.DoubleSide,
-      }),
-    );
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.set(zone.x, 0.07, zone.z);
-    ring.userData.pulse = hash2(zone.x + 99) * Math.PI * 2;
-    markers.add(ring);
-    animatables.push(ring);
 
-    // outer soft halo
-    const halo = new THREE.Mesh(
-      new THREE.RingGeometry(zone.radius + 0.1, zone.radius + 0.55, 48),
-      new THREE.MeshBasicMaterial({
-        color,
-        transparent: true,
-        opacity: 0.14,
-        side: THREE.DoubleSide,
-      }),
-    );
-    halo.rotation.x = -Math.PI / 2;
-    halo.position.set(zone.x, 0.05, zone.z);
-    markers.add(halo);
-
-    // soft disc fill
+    // soft disc fill (y = 0.048)
     const disc = new THREE.Mesh(
       new THREE.CircleGeometry(zone.radius - 0.25, 48),
       new THREE.MeshBasicMaterial({
         color,
         transparent: true,
-        opacity: 0.12,
+        opacity: 0.11,
         side: THREE.DoubleSide,
+        depthWrite: false,
       }),
     );
     disc.rotation.x = -Math.PI / 2;
-    disc.position.set(zone.x, 0.04, zone.z);
+    disc.position.set(zone.x, 0.048, zone.z);
     markers.add(disc);
 
+    // outer soft halo (y = 0.058)
+    const halo = new THREE.Mesh(
+      new THREE.RingGeometry(zone.radius + 0.08, zone.radius + 0.52, 48),
+      new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.13,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    halo.rotation.x = -Math.PI / 2;
+    halo.position.set(zone.x, 0.058, zone.z);
+    markers.add(halo);
+
+    // main pulsing ring (y = 0.072 — hash BOTH x and z!)
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(zone.radius - 0.2, zone.radius + 0.08, 56),
+      new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.65,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.set(zone.x, 0.072, zone.z);
+    ring.userData.pulse = hash2(zone.x * 3.1 + zone.z * 7.3 + 41) * Math.PI * 2;
+    markers.add(ring);
+    animatables.push(ring);
+
     const label = makeWorldLabel(zone.label, color);
-    label.position.set(zone.x, 3.4, zone.z);
+    label.position.set(zone.x, zone.id === 'pasture' ? 2.6 : 4.1, zone.z);
+    label.userData.zoneAction = zone.action;
+    ownedTextures.push(label.material.map as THREE.Texture);
     markers.add(label);
+    zonePickables.push(label);
+
+    // Floor zone pickable proxy disc
+    const floorHit = new THREE.Mesh(
+      new THREE.CylinderGeometry(zone.radius, zone.radius, 0.35, 24),
+      new THREE.MeshBasicMaterial({ visible: false }),
+    );
+    floorHit.position.set(zone.x, 0.18, zone.z);
+    floorHit.userData.zoneAction = zone.action;
+    markers.add(floorHit);
+    zonePickables.push(floorHit);
   }
 
-  // ambient sparkles (fireflies)
+  // ── Buildings, Pond & Landmarks ───────────────────────
+  const smokeGroup = new THREE.Group();
+  smokeGroup.name = 'chimneySmoke';
+  detailGroup.add(smokeGroup);
+  const smokeTex = makeSmokeTexture();
+
+  const glowTex = makeGlowSpriteTexture();
+
+  addWorkshop(worldGroup, -12, -10.6, obstacles, zonePickables, smokeGroup, smokeTex, animatables);
+  addPen(worldGroup, ownedTextures, 12, -8, animatables, obstacles, zonePickables, batcher);
+  addMarket(worldGroup, 0, 15.8, obstacles, zonePickables, batcher);
+  const pondMat = addPond(worldGroup, 0, -17.5, animatables, obstacles, batcher);
+  addFarmhouse(worldGroup, -8.5, 2.4, obstacles, smokeGroup, smokeTex, animatables, batcher);
+  const campfireHalo = addYardProps(
+    worldGroup,
+    glowTex,
+    lanternHalos,
+    lanternBulbs,
+    obstacles,
+    animatables,
+    batcher,
+  );
+  addAmbientDressing(worldGroup, obstacles, batcher);
+
+  // Flush all instanced scenery batches (massive draw-call reduction!)
+  batcher.flush(worldGroup);
+  detailBatcher.flush(detailGroup);
+
+  // ── Cozy living particles: day butterflies & night fireflies ─
+  const butterflies = makeButterflyField();
+  detailGroup.add(butterflies);
+  animatables.push(butterflies);
+
   const sparkles = makeSparkleField();
-  scene.add(sparkles);
+  worldGroup.add(sparkles);
   animatables.push(sparkles);
 
-  return {
+  const handles: WorldHandles = {
     ground,
     markers,
     animatables,
@@ -362,7 +843,43 @@ export function buildWorld(scene: THREE.Scene): WorldHandles {
     pinkFill,
     sky,
     sparkles,
+    obstacles,
+    zonePickables,
+    _worldGroup: worldGroup,
+    _detailGroup: detailGroup,
+    _butterflies: butterflies,
+    _smokeGroup: smokeGroup,
+    _lanternHalos: lanternHalos,
+    _lanternBulbs: lanternBulbs,
+    _pondMat: pondMat,
+    _skyMat: skyMat,
+    _campfireHalo: campfireHalo,
+    _workshopLight: workshopLight,
+    _marketLight: marketLight,
+    _ownedTextures: ownedTextures,
+    _quality: 'high',
+    _disposed: false,
+    dispose() {
+      if (this._disposed) return;
+      this._disposed = true;
+      disposeWorldResources(this, scene);
+    },
   };
+
+  return handles;
+}
+
+/** Toggle extra shadows, particles, and fine ground clutter for 'low' vs 'high'. */
+export function setWorldQuality(world: WorldHandles, quality: GraphicsQuality): void {
+  world._quality = quality;
+  const high = quality === 'high';
+  world.sun.castShadow = high;
+  world._detailGroup.visible = high;
+  world._smokeGroup.visible = high;
+  world._butterflies.visible = high && world._butterflies.userData.dayVisible !== false;
+  for (const halo of world._lanternHalos) {
+    halo.visible = high;
+  }
 }
 
 /** timeOfDay: 0..1 where 0.25 ≈ sunrise, 0.5 noon, 0.75 sunset, 0 night */
@@ -372,98 +889,236 @@ export function setWorldTimeOfDay(
   scene: THREE.Scene,
   renderer: THREE.WebGLRenderer,
 ): void {
-  // Smooth day curve
   const angle = (t - 0.25) * Math.PI * 2;
   const elev = Math.sin(angle);
   const dayFactor = THREE.MathUtils.clamp(elev * 0.5 + 0.5, 0, 1);
   const nightFactor = 1 - dayFactor;
+  // Smooth golden-hour bell curve centered on horizon crossing (elev ≈ 0)
+  const sunsetFactor = Math.pow(Math.max(0, 1 - Math.abs(elev) * 2.6), 2);
 
-  const sunDist = 42;
-  world.sun.position.set(Math.cos(angle) * sunDist, Math.max(4, elev * 40 + 8), Math.sin(angle) * sunDist * 0.6);
-  world.sun.intensity = 0.35 + dayFactor * 1.85;
-  world.sun.color.setHSL(0.1 + dayFactor * 0.05, 0.35, 0.85 + dayFactor * 0.1);
+  const sunDist = 44;
+  const sx = Math.cos(angle) * sunDist;
+  const sy = Math.max(4, elev * 38 + 10);
+  const sz = Math.sin(angle) * sunDist * 0.55;
+  world.sun.position.set(sx, sy, sz);
+  world.sun.intensity = 0.28 + dayFactor * 1.9;
+  world.sun.color.copy(_sunDayCol).lerp(_sunDuskCol, sunsetFactor * 0.85).lerp(_sunNightCol, nightFactor * 0.7);
 
-  world.hemi.intensity = 0.28 + dayFactor * 0.5;
-  world.hemi.color.set(dayFactor > 0.35 ? 0xfff4e8 : 0xa0b8e8);
-  world.hemi.groundColor.set(dayFactor > 0.35 ? 0x4a8a48 : 0x1a3040);
+  world.hemi.intensity = 0.26 + dayFactor * 0.52;
+  world.hemi.color.copy(_hemiNight).lerp(_hemiDay, THREE.MathUtils.smoothstep(dayFactor, 0.2, 0.7));
+  world.hemi.groundColor.copy(_groundNight).lerp(_groundDay, THREE.MathUtils.smoothstep(dayFactor, 0.2, 0.7));
 
-  world.fill.intensity = 0.15 + dayFactor * 0.3;
-  world.rim.intensity = 0.15 + nightFactor * 0.35;
-  world.pinkFill.intensity = 0.25 + nightFactor * 0.55;
+  world.fill.intensity = 0.14 + dayFactor * 0.3;
+  world.rim.intensity = 0.14 + nightFactor * 0.36;
 
-  const daySky = new THREE.Color(0x7ec8f0);
-  const duskSky = new THREE.Color(0xff9a70);
-  const nightSky = new THREE.Color(0x1a1840);
-  let bg: THREE.Color;
-  if (t > 0.7 && t < 0.85) {
-    const u = (t - 0.7) / 0.15;
-    bg = duskSky.clone().lerp(nightSky, u);
-  } else if (t >= 0.85 || t < 0.2) {
-    bg = nightSky;
-  } else if (t >= 0.2 && t < 0.32) {
-    const u = (t - 0.2) / 0.12;
-    bg = nightSky.clone().lerp(daySky, u);
+  // Dynamic hero warm lights (stronger at dusk/night)
+  const glowBoost = 0.22 + (nightFactor * 0.85 + sunsetFactor * 0.45);
+  world.pinkFill.intensity = 0.22 + nightFactor * 0.48;
+  world._workshopLight.intensity = 0.25 + glowBoost * 1.05;
+  world._marketLight.intensity = 0.22 + glowBoost * 0.95;
+
+  // Dynamic IBL intensity so props don't glow unnaturally at night
+  scene.environmentIntensity = 0.14 + dayFactor * 0.4;
+
+  // Smooth sky shader colors (zero allocations!)
+  _skyTop.copy(_nightTop).lerp(_dayTop, THREE.MathUtils.smoothstep(dayFactor, 0.12, 0.75)).lerp(_duskTop, sunsetFactor * 0.7);
+  _skyMid.copy(_nightMid).lerp(_dayMid, THREE.MathUtils.smoothstep(dayFactor, 0.1, 0.72)).lerp(_duskMid, sunsetFactor * 0.75);
+  _skyHorizon.copy(_nightHorizon).lerp(_dayHorizon, THREE.MathUtils.smoothstep(dayFactor, 0.1, 0.68)).lerp(_duskHorizon, sunsetFactor * 0.85);
+  _sunColor.copy(_sunDayCol).lerp(_sunDuskCol, sunsetFactor).lerp(_sunNightCol, nightFactor * 0.65);
+
+  _sunDir.set(Math.cos(angle), elev, Math.sin(angle) * 0.55).normalize();
+
+  const u = world._skyMat.uniforms;
+  u.uTopColor.value.copy(_skyTop);
+  u.uMidColor.value.copy(_skyMid);
+  u.uHorizonColor.value.copy(_skyHorizon);
+  u.uSunDir.value.copy(_sunDir);
+  u.uSunColor.value.copy(_sunColor);
+  u.uNightFactor.value = nightFactor;
+  u.uSunsetFactor.value = sunsetFactor;
+
+  if (world._pondMat) {
+    world._pondMat.uniforms.uNightFactor.value = nightFactor;
+  }
+
+  // Smooth fog + background matching horizon
+  _fogColor.copy(_fogNight).lerp(_fogDay, THREE.MathUtils.smoothstep(dayFactor, 0.12, 0.7)).lerp(_fogDusk, sunsetFactor * 0.82);
+  if (scene.background instanceof THREE.Color) {
+    scene.background.copy(_fogColor);
   } else {
-    bg = daySky;
+    scene.background = _fogColor.clone();
   }
-  scene.background = bg;
   if (scene.fog instanceof THREE.FogExp2) {
-    scene.fog.color.copy(bg);
-    scene.fog.density = 0.0085 + nightFactor * 0.004;
+    scene.fog.color.copy(_fogColor);
+    scene.fog.density = 0.0072 + nightFactor * 0.0042 + sunsetFactor * 0.0014;
   }
-  renderer.toneMappingExposure = 0.75 + dayFactor * 0.45;
 
-  // Fireflies brighter at night
-  world.sparkles.visible = nightFactor > 0.35;
-  world.sparkles.traverse((o) => {
-    if (o instanceof THREE.Points) {
-      const mat = o.material as THREE.PointsMaterial;
-      if (mat) mat.opacity = 0.35 + nightFactor * 0.55;
-    }
-  });
+  renderer.toneMappingExposure = 0.82 + dayFactor * 0.36;
+
+  // Lamp post emissive bulbs + warm additive halo sprites brighten at dusk/night
+  const lampPower = THREE.MathUtils.clamp(nightFactor * 1.15 + sunsetFactor * 0.75, 0.08, 1.0);
+  for (const bulb of world._lanternBulbs) {
+    const mat = bulb.material as THREE.MeshBasicMaterial;
+    mat.opacity = 0.35 + lampPower * 0.65;
+  }
+  for (const halo of world._lanternHalos) {
+    halo.material.opacity = 0.08 + lampPower * 0.62;
+  }
+
+  // Day butterflies vs night fireflies
+  const dayButterflies = dayFactor > 0.38;
+  world._butterflies.userData.dayVisible = dayButterflies;
+  world._butterflies.visible = world._quality === 'high' && dayButterflies;
+  const bfMat = (world._butterflies as THREE.Points).material as THREE.PointsMaterial;
+  bfMat.opacity = THREE.MathUtils.clamp((dayFactor - 0.38) * 2.2, 0, 0.85);
+
+  world.sparkles.visible = nightFactor > 0.32;
+  const spMat = (world.sparkles as THREE.Points).material as THREE.PointsMaterial;
+  spMat.opacity = THREE.MathUtils.clamp((nightFactor - 0.32) * 1.5, 0, 0.92);
 }
 
-export function updateWorld(animatables: THREE.Object3D[], time: number): void {
+/** Update world animations. Supports WorldHandles (preferred) or legacy animatables array. */
+export function updateWorld(
+  worldOrAnimatables: WorldHandles | THREE.Object3D[],
+  time: number,
+  dt = 0.016,
+): void {
+  const isHandles = !Array.isArray(worldOrAnimatables);
+  const animatables = isHandles ? worldOrAnimatables.animatables : worldOrAnimatables;
+
+  if (isHandles) {
+    worldOrAnimatables._skyMat.uniforms.uTime.value = time;
+    if (worldOrAnimatables._pondMat) {
+      worldOrAnimatables._pondMat.uniforms.uTime.value = time;
+    }
+    if (worldOrAnimatables._campfireHalo) {
+      const flicker = 0.9 + Math.sin(time * 9.5) * 0.07 + Math.sin(time * 17.3) * 0.05;
+      const s = 1.65 * flicker;
+      worldOrAnimatables._campfireHalo.scale.set(s, s, 1);
+      worldOrAnimatables._campfireHalo.material.opacity = 0.45 * flicker;
+    }
+  }
+
   for (const obj of animatables) {
     if (obj.userData.drift != null) {
-      obj.position.x = (obj.userData.baseX as number) + Math.sin(time * (obj.userData.drift as number)) * 6;
-      obj.position.y += Math.sin(time * 0.4 + obj.position.x) * 0.002;
-    }
-    if (obj.userData.pulse != null) {
+      const drift = obj.userData.drift as number;
+      const baseX = obj.userData.baseX as number;
+      const baseY = obj.userData.baseY as number;
+      const phase = (obj.userData.phase as number) ?? 0;
+      obj.position.x = baseX + Math.sin(time * drift + phase) * 5.5;
+      obj.position.y = baseY + Math.sin(time * 0.45 + phase) * 0.35;
+    } else if (obj.userData.pulse != null) {
       const mat = (obj as THREE.Mesh).material as THREE.MeshBasicMaterial;
       if (mat?.opacity != null) {
-        mat.opacity = 0.4 + Math.sin(time * 2 + (obj.userData.pulse as number)) * 0.18;
+        mat.opacity = 0.42 + Math.sin(time * 2.1 + (obj.userData.pulse as number)) * 0.2;
       }
-    }
-    if (obj.userData.spin) {
-      obj.rotation.y += 0.01;
-    }
-    if (obj.userData.bobHeart) {
-      obj.position.y = (obj.userData.baseY as number) + Math.sin(time * 2.2) * 0.12;
-      obj.rotation.y = time * 0.8;
-    }
-    if (obj.userData.sparkleField) {
+    } else if (obj.userData.spin) {
+      obj.rotation.y += dt * 1.4;
+    } else if (obj.userData.bobHeart) {
+      obj.position.y = (obj.userData.baseY as number) + Math.sin(time * 2.2) * 0.14;
+    } else if (obj.userData.bobLily) {
+      obj.position.y =
+        (obj.userData.baseY as number) +
+        Math.sin(time * 1.6 + (obj.userData.phase as number)) * 0.018;
+      obj.rotation.y += dt * 0.06;
+    } else if (obj.userData.smokePuff) {
+      const phase = obj.userData.phase as number;
+      const speed = obj.userData.speed as number;
+      const cycle = (time * speed + phase) % 1;
+      const bx = obj.userData.baseX as number;
+      const by = obj.userData.baseY as number;
+      const bz = obj.userData.baseZ as number;
+      obj.position.set(
+        bx + cycle * 0.9 + Math.sin(time * 0.8 + phase * 6.28) * 0.18,
+        by + cycle * 2.9,
+        bz + Math.cos(time * 0.65 + phase * 6.28) * 0.15,
+      );
+      const scale = 0.38 + cycle * 0.95;
+      obj.scale.set(scale, scale, 1);
+      const mat = (obj as THREE.Sprite).material;
+      mat.opacity = Math.sin(cycle * Math.PI) * 0.48;
+    } else if (obj.userData.sparkleField) {
+      if (!obj.visible) continue;
       obj.rotation.y = time * 0.05;
-      const positions = (obj as THREE.Points).geometry.getAttribute('position') as THREE.BufferAttribute;
+      const positions = (obj as THREE.Points).geometry.getAttribute(
+        'position',
+      ) as THREE.BufferAttribute;
       for (let i = 0; i < positions.count; i++) {
-        const y = positions.getY(i);
-        positions.setY(i, 1.2 + Math.sin(time * 1.5 + i) * 0.35 + (i % 5) * 0.15);
-        void y;
+        positions.setY(i, 1.1 + Math.sin(time * 1.5 + i * 1.1) * 0.4 + (i % 5) * 0.22);
+      }
+      positions.needsUpdate = true;
+    } else if (obj.userData.butterflyField) {
+      if (!obj.visible) continue;
+      const positions = (obj as THREE.Points).geometry.getAttribute(
+        'position',
+      ) as THREE.BufferAttribute;
+      const origins = obj.userData.origins as Float32Array;
+      for (let i = 0; i < positions.count; i++) {
+        const ox = origins[i * 3]!;
+        const oy = origins[i * 3 + 1]!;
+        const oz = origins[i * 3 + 2]!;
+        const p = i * 1.73;
+        positions.setXYZ(
+          i,
+          ox + Math.sin(time * 0.85 + p) * 1.4,
+          oy + Math.sin(time * 2.4 + p * 1.3) * 0.35,
+          oz + Math.cos(time * 0.72 + p * 0.9) * 1.4,
+        );
       }
       positions.needsUpdate = true;
     }
-    if (obj.userData.water) {
-      const mat = (obj as THREE.Mesh).material as THREE.MeshStandardMaterial;
-      mat.emissiveIntensity = 0.08 + Math.sin(time * 1.8) * 0.04;
-    }
   }
+}
+
+function disposeWorldResources(world: WorldHandles, scene: THREE.Scene): void {
+  const geoSet = new Set<THREE.BufferGeometry>();
+  const matSet = new Set<THREE.Material>();
+  const texSet = new Set<THREE.Texture>(world._ownedTextures);
+
+  world._worldGroup.traverse((obj) => {
+    const isSharedAsset = obj.userData.sharedAsset === true;
+    if (obj instanceof THREE.Mesh || obj instanceof THREE.Points) {
+      if (!isSharedAsset && obj.geometry) {
+        geoSet.add(obj.geometry);
+      }
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if (!isSharedAsset && m) {
+          matSet.add(m);
+        }
+      }
+    } else if (obj instanceof THREE.Sprite) {
+      matSet.add(obj.material);
+    }
+  });
+
+  scene.remove(world._worldGroup);
+  for (const g of geoSet) g.dispose();
+  for (const m of matSet) {
+    const std = m as THREE.MeshStandardMaterial;
+    if (std.map && !std.map.userData.shared) {
+      texSet.add(std.map);
+    }
+    m.dispose();
+  }
+  for (const t of texSet) {
+    if (!t.userData.shared) t.dispose();
+  }
+
+  disposeEnvironment(scene);
+  world.animatables.length = 0;
+  world.obstacles.length = 0;
+  world.zonePickables.length = 0;
+  world._lanternHalos.length = 0;
+  world._lanternBulbs.length = 0;
+  world._ownedTextures.length = 0;
 }
 
 // ─── Paths ──────────────────────────────────────────────
 
 function addPath(
-  scene: THREE.Scene,
-  tex: THREE.Texture,
+  parent: THREE.Object3D,
+  ownedTextures: THREE.Texture[],
   x0: number,
   z0: number,
   x1: number,
@@ -474,63 +1129,94 @@ function addPath(
   const len = Math.hypot(dx, dz);
   const midX = (x0 + x1) / 2;
   const midZ = (z0 + z1) / 2;
-  // soft dirt bed under path
+  const yaw = -Math.atan2(dx, dz);
+
+  // soft dirt bed (y = 0.014 — clearly below yard 0.018 and path 0.032)
   const bed = new THREE.Mesh(
-    new THREE.PlaneGeometry(2.6, len + 0.4),
+    new THREE.PlaneGeometry(2.5, len + 0.3),
     new THREE.MeshStandardMaterial({
-      color: 0xc4a070,
+      color: 0xc8a472,
       roughness: 1,
       transparent: true,
-      opacity: 0.45,
+      opacity: 0.42,
+      depthWrite: false,
     }),
   );
   bed.rotation.x = -Math.PI / 2;
-  bed.rotation.z = -Math.atan2(dx, dz);
-  bed.position.set(midX, 0.018, midZ);
+  bed.rotation.z = yaw;
+  bed.position.set(midX, 0.014, midZ);
   bed.receiveShadow = true;
-  scene.add(bed);
+  parent.add(bed);
 
+  const pathTex = makePathTextureWithRepeat(1, Math.max(1, len / 3.2));
+  ownedTextures.push(pathTex);
   const path = new THREE.Mesh(
-    new THREE.PlaneGeometry(2.05, len),
+    new THREE.PlaneGeometry(1.9, len),
     new THREE.MeshStandardMaterial({
-      map: tex,
+      map: pathTex,
       roughness: 0.92,
       metalness: 0,
-      color: 0xf0e0c8,
+      color: 0xf4e4cc,
     }),
   );
   path.rotation.x = -Math.PI / 2;
-  path.rotation.z = -Math.atan2(dx, dz);
-  path.position.set(midX, 0.03, midZ);
+  path.rotation.z = yaw;
+  path.position.set(midX, 0.032, midZ);
   path.receiveShadow = true;
-  scene.add(path);
+  parent.add(path);
 }
 
-// ─── Fence ──────────────────────────────────────────────
+function addStonePathStepping(batcher: InstancedBatcher) {
+  const targets: [number, number][] = [
+    [-12, -8],
+    [12, -8],
+    [0, 14],
+    [0, -13.2],
+  ];
+  for (let tIdx = 0; tIdx < targets.length; tIdx++) {
+    const [tx, tz] = targets[tIdx]!;
+    const steps = 6;
+    for (let i = 1; i <= steps; i++) {
+      const f = i / (steps + 1);
+      const x = tx * f + (hash2(i * 7 + tIdx * 13) - 0.5) * 0.35;
+      const z = 4.2 * (1 - f) + tz * f;
+      batcher.addAny(PATH_KEYS, 800 + tIdx * 20 + i, x, z, {
+        targetWidth: 0.72 + hash2(i + tIdx * 3) * 0.2,
+        y: 0.036,
+        castShadow: false,
+        receiveShadow: true,
+      });
+    }
+  }
+}
 
-function addFence(scene: THREE.Scene) {
-  const count = 40;
-  const radius = 31;
-  const useModels =
-    hasModel('pfPalisade') ||
-    hasModel('pfSalvageFence') ||
-    hasModel('kFenceSimple') ||
-    hasModel('kFenceLow') ||
-    hasModel('kFencePlanks');
+// ─── Perimeter Fence ────────────────────────────────────
+
+function addPerimeterFence(parent: THREE.Object3D, batcher: InstancedBatcher) {
+  const count = 44;
+  const radius = 30.6;
+  const useModels = FENCE_KEYS.some(hasModel);
 
   if (useModels) {
     for (let i = 0; i < count; i++) {
       const a = (i / count) * Math.PI * 2;
       const x = Math.cos(a) * radius;
       const z = Math.sin(a) * radius;
-      if (i % 10 === 0) {
-        placeFirst(scene, ['kFenceGate', 'pfPalisade'], x, z, {
-          scale: 1.15,
+      if (i % 11 === 0 && hasModel('kFenceGate')) {
+        batcher.add('kFenceGate', x, z, {
+          targetHeight: 1.32,
           rotY: a + Math.PI / 2,
+          castShadow: true,
+          receiveShadow: true,
         });
         continue;
       }
-      placeAny(scene, FENCE_KEYS, x, z, { scale: 1.1, rotY: a + Math.PI / 2, randomYaw: false });
+      batcher.addAny(FENCE_KEYS, 900 + i, x, z, {
+        targetHeight: 1.26,
+        rotY: a + Math.PI / 2,
+        castShadow: true,
+        receiveShadow: true,
+      });
     }
     return;
   }
@@ -548,17 +1234,11 @@ function addFence(scene: THREE.Scene) {
     const a = (i / count) * Math.PI * 2;
     const p = new THREE.Vector3(Math.cos(a) * radius, 0, Math.sin(a) * radius);
     posts.push(p);
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 1.35, 12), postMat);
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 1.35, 10), postMat);
     post.position.set(p.x, 0.65, p.z);
     post.castShadow = true;
     post.receiveShadow = true;
-    scene.add(post);
-    const cap = new THREE.Mesh(
-      new THREE.SphereGeometry(0.12, 8, 6),
-      new THREE.MeshStandardMaterial({ color: 0xd4a060 }),
-    );
-    cap.position.set(p.x, 1.35, p.z);
-    scene.add(cap);
+    parent.add(post);
   }
 
   for (let i = 0; i < count; i++) {
@@ -571,178 +1251,112 @@ function addFence(scene: THREE.Scene) {
       rail.position.set(mid.x, y, mid.z);
       rail.lookAt(b.x, y, b.z);
       rail.castShadow = true;
-      scene.add(rail);
+      parent.add(rail);
     }
   }
 }
 
-function addStonePathRing(scene: THREE.Scene) {
-  const targets: [number, number][] = [
-    [-12, -8],
-    [12, -8],
-    [0, 14],
-    [0, -16],
-  ];
-  for (const [tx, tz] of targets) {
-    const steps = 7;
-    for (let i = 1; i <= steps; i++) {
-      const t = i / (steps + 1);
-      const x = tx * t;
-      const z = 5 * (1 - t) + tz * t;
-      placeAny(scene, PATH_KEYS, x + (hash2(i + tx) - 0.5) * 0.4, z, {
-        scale: 0.65,
-        y: 0.02,
-      });
-    }
-  }
-}
+// ─── Crop Fields (tidy spaced kDirtSingle beds!) ────────
 
-function addCropField(scene: THREE.Scene, cx: number, cz: number, rot: number) {
+function addCropField(batcher: InstancedBatcher, cx: number, cz: number, rot: number) {
   const rows = 4;
-  const cols = 5;
+  const cols = 4;
+  const spacing = 1.35;
+  const cropKeys: readonly ModelKey[] = [
+    'pfCropBed',
+    'pfPumpkin',
+    'pfCarrot',
+    'pfCorn',
+    'kWheat',
+    'kCornC',
+    'kCropPumpkin',
+    'kCropCarrot',
+    'kCropMelon',
+  ];
+  const cos = Math.cos(rot);
+  const sin = Math.sin(rot);
+
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
-      const lx = (c - cols / 2) * 1.15;
-      const lz = (r - rows / 2) * 1.25;
-      const x = cx + lx * Math.cos(rot) - lz * Math.sin(rot);
-      const z = cz + lx * Math.sin(rot) + lz * Math.cos(rot);
-      placeFirst(scene, ['pfGrownDirt', 'pfDirtTile', 'kDirtSingle'], x, z, {
-        scale: 0.95,
+      const lx = (c - (cols - 1) / 2) * spacing;
+      const lz = (r - (rows - 1) / 2) * spacing;
+      const x = cx + lx * cos - lz * sin;
+      const z = cz + lx * sin + lz * cos;
+
+      if (!batcher.add('kDirtSingle', x, z, {
+        targetWidth: 1.15,
         rotY: rot,
-        y: 0.01,
+        y: 0.008,
+        castShadow: false,
+        receiveShadow: true,
+      })) {
+        batcher.add('pfDirtTile', x, z, {
+          targetWidth: 1.15,
+          rotY: rot,
+          y: 0.008,
+          castShadow: false,
+          receiveShadow: true,
+        });
+      }
+      batcher.addAny(cropKeys, 1100 + r * 17 + c * 31 + Math.round(cx), x, z, {
+        targetHeight: 0.65 + hash2(r * 10 + c) * 0.35,
+        rotY: rot,
+        y: 0.06,
+        castShadow: false,
+        receiveShadow: true,
       });
-      const crops: ModelKey[] = [
-        'pfCropBed',
-        'pfPumpkin',
-        'pfCarrot',
-        'pfCorn',
-        'kWheat',
-        'kCornC',
-        'kCornD',
-        'kCropPumpkin',
-        'kCropCarrot',
-        'kCropMelon',
-      ];
-      placeAny(scene, crops, x, z, { scale: 0.95 + hash2(r * 10 + c) * 0.2, rotY: rot });
     }
   }
-  placeAny(scene, FENCE_KEYS, cx + 3.2, cz, { scale: 1, rotY: rot, randomYaw: false });
-  placeAny(scene, FENCE_KEYS, cx - 3.2, cz, { scale: 1, rotY: rot, randomYaw: false });
-  placeFirst(scene, ['pfSignA', 'pfSignB', 'pfSandwichSign', 'kSign'], cx, cz - 3.5, {
-    scale: 1.1,
+  batcher.add('kSign', cx, cz - 3.3, {
+    targetHeight: 1.25,
     rotY: rot + Math.PI,
+    castShadow: true,
   });
 }
 
-function addAmbientDressing(scene: THREE.Scene) {
-  placeFirst(scene, ['pfFirewood', 'kLogStack'], -15, -5.5, { scale: 1.1, rotY: 0.4 });
-  placeFirst(scene, ['pfFallenLog', 'kLog'], -14.2, -6.2, { scale: 1, rotY: 1.2 });
-  placeFirst(scene, ['pfMushroom', 'kMushroomRed'], -17, -9.5, { scale: 1.2 });
-  placeFirst(scene, ['pfMushroom', 'kMushroomTan'], 15, 10, { scale: 1.1 });
-  placeFirst(scene, ['pfFern', 'kStump'], -16, -10, { scale: 1.05 });
-  placeModel(scene, 'kCampfire', 6, 6, { scale: 1.15, rotY: 0.5 });
-  placeModel(scene, 'kTent', 22, -10, { scale: 1.2, rotY: -0.8 });
-  placeAny(scene, ROCK_KEYS, -24, 14, { scale: 1.3, rotY: 0.6 });
-  placeAny(scene, ROCK_KEYS, 24, 12, { scale: 1.2 });
-  placeFirst(scene, ['pfBirdhouse'], 10, 8, { scale: 1.1, rotY: -0.4 });
-  placeFirst(scene, ['pfOuthouse'], -20, 6, { scale: 1.0, rotY: 0.5 });
-  placeFirst(scene, ['pfWaterTower', 'pfSilo'], 18, -4, { scale: 0.85, rotY: 0.3 });
-  placeFirst(scene, ['pfGreenhouse'], -18, 0, { scale: 1.0, rotY: 0.2 });
-  for (let i = 0; i < 14; i++) {
-    const a = (i / 14) * Math.PI * 2;
-    placeAny(scene, FLOWER_KEYS, Math.cos(a) * 4.2, 2 + Math.sin(a) * 3.2, { scale: 1.05 });
-  }
-}
+// ─── Chimney Smoke ──────────────────────────────────────
 
-// ─── Vegetation ─────────────────────────────────────────
-
-function addTree(scene: THREE.Scene, x: number, z: number, scale = 1) {
-  const trunkMat = new THREE.MeshStandardMaterial({
-    color: 0xc4a070,
-    roughness: 0.88,
-    map: makeWoodTexture(),
-  });
-  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18 * scale, 0.28 * scale, 1.6 * scale, 8), trunkMat);
-  trunk.position.set(x, 0.8 * scale, z);
-  trunk.castShadow = true;
-  trunk.receiveShadow = true;
-  scene.add(trunk);
-
-  const leafMap = makeLeavesTexture();
-  const leafTints = [0xffffff, 0xe8ffe8, 0xd0f0d0, 0xf0fff0, 0xe0ffe8];
-  const canopy = new THREE.Group();
-  const layers = [
-    { y: 2.0, r: 1.15, s: 1 },
-    { y: 2.55, r: 0.9, s: 0.9 },
-    { y: 3.0, r: 0.65, s: 0.75 },
-    { y: 1.7, r: 0.7, s: 0.85, ox: 0.35 },
-    { y: 1.75, r: 0.65, s: 0.8, ox: -0.3 },
-  ];
-  for (let i = 0; i < layers.length; i++) {
-    const L = layers[i]!;
-    const mat = new THREE.MeshStandardMaterial({
-      map: leafMap,
-      color: leafTints[i % leafTints.length],
-      roughness: 0.72,
+function addChimneySmoke(
+  smokeGroup: THREE.Group,
+  smokeTex: THREE.CanvasTexture,
+  x: number,
+  y: number,
+  z: number,
+  animatables: THREE.Object3D[],
+) {
+  const count = 5;
+  for (let i = 0; i < count; i++) {
+    const mat = new THREE.SpriteMaterial({
+      map: smokeTex,
+      transparent: true,
+      opacity: 0.4,
+      depthWrite: false,
     });
-    const leaf = new THREE.Mesh(new THREE.SphereGeometry(L.r * scale, 14, 12), mat);
-    leaf.position.set(x + (L.ox ?? 0) * scale, L.y * scale, z);
-    leaf.scale.y = L.s;
-    leaf.castShadow = true;
-    leaf.receiveShadow = true;
-    canopy.add(leaf);
-  }
-  scene.add(canopy);
-
-  // fruit accents
-  if (Math.random() > 0.45) {
-    const fruitColor = Math.random() > 0.5 ? 0xff6b6b : 0xffd93d;
-    for (let i = 0; i < 4; i++) {
-      const fruit = new THREE.Mesh(
-        new THREE.SphereGeometry(0.1 * scale, 8, 6),
-        new THREE.MeshStandardMaterial({ color: fruitColor, roughness: 0.5 }),
-      );
-      const a = (i / 4) * Math.PI * 2;
-      fruit.position.set(
-        x + Math.cos(a) * 0.7 * scale,
-        (2.0 + Math.random() * 0.5) * scale,
-        z + Math.sin(a) * 0.7 * scale,
-      );
-      scene.add(fruit);
-    }
+    const puff = new THREE.Sprite(mat);
+    puff.userData.smokePuff = true;
+    puff.userData.baseX = x;
+    puff.userData.baseY = y;
+    puff.userData.baseZ = z;
+    puff.userData.phase = i / count;
+    puff.userData.speed = 0.22;
+    puff.position.set(x, y, z);
+    smokeGroup.add(puff);
+    animatables.push(puff);
   }
 }
 
-function addBush(scene: THREE.Scene, x: number, z: number) {
-  const mat = new THREE.MeshStandardMaterial({
-    map: makeLeavesTexture(),
-    color: 0xe8ffe8,
-    roughness: 0.78,
-  });
-  const b = new THREE.Mesh(new THREE.SphereGeometry(0.45 + Math.random() * 0.25, 10, 8), mat);
-  b.position.set(x, 0.35, z);
-  b.scale.y = 0.75;
-  b.castShadow = true;
-  scene.add(b);
-  if (Math.random() > 0.5) {
-    const b2 = b.clone();
-    b2.position.x += 0.3;
-    b2.scale.multiplyScalar(0.8);
-    scene.add(b2);
-  }
-}
+// ─── Buildings ──────────────────────────────────────────
 
-/** Billboard prop sprite from preloaded art */
 function addPropSprite(
-  scene: THREE.Scene,
+  parent: THREE.Object3D,
   key: 'propHeart' | 'propWorkshop' | 'propMarket',
   x: number,
   y: number,
   z: number,
   scale: number,
   animatables?: THREE.Object3D[],
-  spin = false,
-) {
+  bob = false,
+): THREE.Sprite | null {
   const tex = getEnvTexture(key);
   if (!tex) return null;
   const mat = new THREE.SpriteMaterial({
@@ -754,794 +1368,758 @@ function addPropSprite(
   const sprite = new THREE.Sprite(mat);
   sprite.scale.set(scale, scale, 1);
   sprite.position.set(x, y, z);
-  if (spin) {
+  if (bob) {
     sprite.userData.bobHeart = true;
     sprite.userData.baseY = y;
+    animatables?.push(sprite);
   }
-  scene.add(sprite);
-  if (animatables && spin) animatables.push(sprite);
+  parent.add(sprite);
   return sprite;
 }
 
-
-function addFlower(scene: THREE.Scene, x: number, z: number) {
-  const colors = [0xff6eb4, 0xffe066, 0x8ec8ff, 0xc8a0ff, 0xff9f6e, 0xffffff];
-  const color = colors[Math.floor(Math.random() * colors.length)]!;
-  const stem = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.025, 0.03, 0.4, 5),
-    new THREE.MeshStandardMaterial({ color: 0x3d9e4a }),
+function addZoneBoxProxy(
+  parent: THREE.Object3D,
+  zonePickables: THREE.Object3D[],
+  action: 'workshop' | 'breeding' | 'market' | 'collect',
+  x: number,
+  y: number,
+  z: number,
+  w: number,
+  h: number,
+  d: number,
+) {
+  const proxy = new THREE.Mesh(
+    new THREE.BoxGeometry(w, h, d),
+    new THREE.MeshBasicMaterial({ visible: false }),
   );
-  stem.position.set(x, 0.2, z);
-  scene.add(stem);
-
-  // center
-  const center = new THREE.Mesh(
-    new THREE.SphereGeometry(0.07, 8, 6),
-    new THREE.MeshStandardMaterial({ color: 0xfff0a0 }),
-  );
-  center.position.set(x, 0.42, z);
-  scene.add(center);
-
-  // petals
-  const petalMat = new THREE.MeshStandardMaterial({ color, roughness: 0.55 });
-  for (let i = 0; i < 5; i++) {
-    const a = (i / 5) * Math.PI * 2;
-    const petal = new THREE.Mesh(new THREE.SphereGeometry(0.08, 6, 5), petalMat);
-    petal.position.set(x + Math.cos(a) * 0.1, 0.42, z + Math.sin(a) * 0.1);
-    petal.scale.set(1, 0.5, 1.2);
-    scene.add(petal);
-  }
+  proxy.position.set(x, y, z);
+  proxy.userData.zoneAction = action;
+  parent.add(proxy);
+  zonePickables.push(proxy);
 }
 
-function addGrassTuft(scene: THREE.Scene, x: number, z: number) {
-  const mat = new THREE.MeshStandardMaterial({
-    color: 0x4aab40,
-    roughness: 0.9,
-    side: THREE.DoubleSide,
-  });
-  for (let i = 0; i < 3; i++) {
-    const blade = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.35 + Math.random() * 0.15, 4), mat);
-    blade.position.set(x + (Math.random() - 0.5) * 0.12, 0.18, z + (Math.random() - 0.5) * 0.12);
-    blade.rotation.z = (Math.random() - 0.5) * 0.4;
-    blade.rotation.x = (Math.random() - 0.5) * 0.2;
-    scene.add(blade);
-  }
-}
-
-function makeCloudMesh(): THREE.Group {
-  const g = new THREE.Group();
-  const mat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 1,
-    transparent: true,
-    opacity: 0.82,
-    emissive: 0xffffff,
-    emissiveIntensity: 0.08,
-  });
-  const parts = [
-    [0, 0, 0, 1.4],
-    [1.2, 0.1, 0.2, 1.1],
-    [-1.1, 0.05, -0.15, 1.0],
-    [0.3, 0.45, 0, 0.9],
-    [-0.4, 0.35, 0.2, 0.85],
-  ] as const;
-  for (const [px, py, pz, r] of parts) {
-    const m = new THREE.Mesh(new THREE.SphereGeometry(r, 12, 10), mat);
-    m.position.set(px, py, pz);
-    m.scale.y = 0.55;
-    g.add(m);
-  }
-  g.scale.setScalar(1.2 + Math.random() * 0.8);
-  return g;
-}
-
-// ─── Buildings ──────────────────────────────────────────
-
-function addWorkshop(scene: THREE.Scene, x: number, z: number) {
-  // Prefer cozy Polyfork cabin / oven cluster, then threejsassets barn
+function addWorkshop(
+  parent: THREE.Object3D,
+  x: number,
+  z: number,
+  obstacles: WorldObstacle[],
+  zonePickables: THREE.Object3D[],
+  smokeGroup: THREE.Group,
+  smokeTex: THREE.CanvasTexture,
+  animatables: THREE.Object3D[],
+) {
   const placed =
-    placeFirst(scene, ['pfLogCabin', 'pfDomeDwelling', 'bigRedBarn'], x, z, {
-      scale: hasModel('pfLogCabin') ? 1.15 : 0.85,
-      rotY: Math.PI,
+    placeFirst(parent, ['pfLogCabin', 'pfDomeDwelling'], x, z, {
+      targetHeight: 5.2,
+      rotY: 0.35,
+      castShadow: true,
+      receiveShadow: true,
     }) != null;
 
+  // Obstacle matching cabin footprint (leaves workshop front zone (-12, -8) walkable!)
+  obstacles.push({ kind: 'box', x, z: z - 0.3, hw: 2.9, hd: 2.5 });
+  addZoneBoxProxy(parent, zonePickables, 'workshop', x, 2.6, z, 5.8, 5.2, 5.0);
+  addChimneySmoke(smokeGroup, smokeTex, x + 1.4, 5.1, z - 0.5, animatables);
+
   if (placed) {
-    placeFirst(scene, ['pfHaystack', 'hayBale'], x + 4.2, z + 1.2, { scale: 1, rotY: 0.3 });
-    placeFirst(scene, ['pfHaystack', 'hayBale'], x + 4.8, z + 0.2, { scale: 0.85, rotY: -0.5 });
-    placeFirst(scene, ['pfHaystack', 'hayBale'], x + 5.0, z + 1.0, { scale: 0.7, rotY: 0.9 });
-    placeFirst(scene, ['pfCargoCrateA', 'pfBevCrate', 'crate'], x - 3.6, z + 1.5, {
-      scale: 1.2,
-      rotY: 0.2,
-    });
-    placeFirst(scene, ['pfCargoCrateB', 'crate'], x - 4.1, z + 0.8, { scale: 1, rotY: -0.4 });
-    placeFirst(scene, ['pfFirewood', 'kLogStack'], x - 5, z - 1.5, { scale: 1.15, rotY: 0.6 });
-    placeFirst(scene, ['pfBreadOven'], x + 3.5, z - 2.2, { scale: 1.05, rotY: -0.4 });
-    placeFirst(scene, ['pfBarrelA', 'pfBarrelB', 'foodBarrel'], x - 2.8, z + 2.4, {
-      scale: 1.1,
-      rotY: 0.5,
-    });
-    placeAny(scene, FENCE_KEYS, x + 2, z + 4, { scale: 1.1, rotY: 0.1, randomYaw: false });
-    placeAny(scene, FENCE_KEYS, x - 2, z + 4, { scale: 1.1, rotY: -0.1, randomYaw: false });
-    addPropSprite(scene, 'propWorkshop', x, 3.6, z + 3.0, 1.6);
+    placeFirst(parent, ['pfBreadOven'], x + 4.0, z + 0.6, { targetHeight: 1.85, rotY: -0.45 });
+    obstacles.push({ kind: 'circle', x: x + 4.0, z: z + 0.6, r: 1.1 });
+
+    placeFirst(parent, ['pfHaystack'], x + 4.6, z - 1.6, { targetHeight: 1.5, rotY: 0.3 });
+    placeFirst(parent, ['pfHaystack'], x + 5.3, z - 0.6, { targetHeight: 1.15, rotY: -0.5 });
+    placeFirst(parent, ['pfCargoCrateA', 'pfBevCrate'], x - 3.9, z + 1.2, { targetHeight: 1.1, rotY: 0.25 });
+    placeFirst(parent, ['pfCargoCrateB'], x - 4.4, z + 0.4, { targetHeight: 0.85, rotY: -0.4 });
+    placeFirst(parent, ['pfFirewood', 'kLogStack'], x - 4.8, z - 1.8, { targetHeight: 0.95, rotY: 0.6 });
+    placeFirst(parent, ['pfBarrelA', 'pfBarrelB', 'foodBarrel'], x - 3.0, z + 2.2, { targetHeight: 1.0, rotY: 0.5 });
+    placeFirst(parent, ['pfFlowerPlanterA'], x + 2.0, z + 2.8, { targetHeight: 0.5, rotY: 0.35 });
+    addPropSprite(parent, 'propWorkshop', x + 0.3, 5.65, z + 1.8, 1.55);
     return;
   }
 
-  const wood = makeWoodTexture();
+  // Procedural fallback cottage
   const stucco = makeStuccoTexture('#e8a882');
-
   const base = new THREE.Mesh(
-    new RoundedBoxGeometry(5.2, 2.5, 4.2, 4, 0.22),
+    new RoundedBoxGeometry(5.0, 2.5, 4.0, 4, 0.22),
     new THREE.MeshStandardMaterial({ map: stucco, roughness: 0.88 }),
   );
   base.position.set(x, 1.25, z);
   base.castShadow = true;
   base.receiveShadow = true;
-  scene.add(base);
-
-  const plinth = new THREE.Mesh(
-    new RoundedBoxGeometry(5.5, 0.28, 4.5, 3, 0.08),
-    new THREE.MeshStandardMaterial({ map: wood, roughness: 0.8 }),
-  );
-  plinth.position.set(x, 0.12, z);
-  plinth.castShadow = true;
-  scene.add(plinth);
+  parent.add(base);
 
   const roof = new THREE.Mesh(
-    new THREE.ConeGeometry(4.1, 1.65, 4, 1),
+    new THREE.ConeGeometry(3.9, 1.7, 4, 1),
     new THREE.MeshStandardMaterial({ color: 0xffb090, roughness: 0.62 }),
   );
   roof.position.set(x, 3.35, z);
   roof.rotation.y = Math.PI / 4;
   roof.castShadow = true;
-  scene.add(roof);
-  for (let i = 0; i < 4; i++) {
-    const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
-    const knob = new THREE.Mesh(
-      new THREE.SphereGeometry(0.18, 10, 8),
-      new THREE.MeshStandardMaterial({ color: 0xffc0a0, roughness: 0.6 }),
-    );
-    knob.position.set(x + Math.cos(a) * 2.4, 2.55, z + Math.sin(a) * 2.4);
-    scene.add(knob);
-  }
+  parent.add(roof);
 
-  const chimney = new THREE.Mesh(
-    new RoundedBoxGeometry(0.55, 1.1, 0.55, 3, 0.08),
-    new THREE.MeshStandardMaterial({ color: 0x9a9088, roughness: 0.9 }),
-  );
-  chimney.position.set(x + 1.5, 3.5, z - 0.9);
-  chimney.castShadow = true;
-  scene.add(chimney);
-
-  const frame = new THREE.Mesh(
-    new RoundedBoxGeometry(1.25, 1.7, 0.14, 3, 0.06),
-    new THREE.MeshStandardMaterial({ map: wood }),
-  );
-  frame.position.set(x, 0.85, z + 2.15);
-  scene.add(frame);
-  const door = new THREE.Mesh(
-    new RoundedBoxGeometry(1.0, 1.5, 0.1, 3, 0.05),
-    new THREE.MeshStandardMaterial({ color: 0x6b3f2a, roughness: 0.7 }),
-  );
-  door.position.set(x, 0.75, z + 2.22);
-  scene.add(door);
-  const knob = new THREE.Mesh(
-    new THREE.SphereGeometry(0.06, 12, 10),
-    new THREE.MeshStandardMaterial({ color: 0xffd700, metalness: 0.7, roughness: 0.3 }),
-  );
-  knob.position.set(x + 0.35, 0.75, z + 2.3);
-  scene.add(knob);
-
-  addWindow(scene, x - 1.5, 1.5, z + 2.12);
-  addWindow(scene, x + 1.5, 1.5, z + 2.12);
-
-  const bench = new THREE.Mesh(
-    new RoundedBoxGeometry(1.6, 0.7, 0.7, 3, 0.08),
-    new THREE.MeshStandardMaterial({ map: wood }),
-  );
-  bench.position.set(x + 3.2, 0.35, z + 0.5);
-  bench.castShadow = true;
-  scene.add(bench);
-
-  if (!addPropSprite(scene, 'propWorkshop', x, 3.0, z + 2.55, 1.5)) {
-    const sign = new THREE.Mesh(
-      new RoundedBoxGeometry(1.4, 0.7, 0.08, 2, 0.04),
-      new THREE.MeshStandardMaterial({ color: 0xfff0e0 }),
-    );
-    sign.position.set(x, 2.7, z + 2.3);
-    scene.add(sign);
-  }
+  addWindow(parent, x - 1.3, 1.4, z + 2.02);
+  addWindow(parent, x + 1.3, 1.4, z + 2.02);
+  addPropSprite(parent, 'propWorkshop', x, 4.4, z + 1.5, 1.45);
 }
 
-function addWindow(scene: THREE.Scene, x: number, y: number, z: number) {
+function addWindow(parent: THREE.Object3D, x: number, y: number, z: number) {
   const frame = new THREE.Mesh(
     new RoundedBoxGeometry(0.72, 0.72, 0.1, 3, 0.06),
     new THREE.MeshStandardMaterial({ color: 0xfff8f0 }),
   );
   frame.position.set(x, y, z);
-  scene.add(frame);
+  parent.add(frame);
   const glass = new THREE.Mesh(
     new RoundedBoxGeometry(0.52, 0.52, 0.06, 2, 0.04),
     new THREE.MeshStandardMaterial({
       color: 0xa8e0ff,
       transparent: true,
-      opacity: 0.72,
-      emissive: 0x88c8ff,
-      emissiveIntensity: 0.18,
-      roughness: 0.12,
-      metalness: 0.15,
+      opacity: 0.78,
+      emissive: 0xffd290,
+      emissiveIntensity: 0.22,
+      roughness: 0.15,
     }),
   );
   glass.position.set(x, y, z + 0.03);
-  scene.add(glass);
-  const barH = new THREE.Mesh(
-    new THREE.BoxGeometry(0.52, 0.04, 0.05),
-    new THREE.MeshStandardMaterial({ color: 0xfff8f0 }),
-  );
-  barH.position.set(x, y, z + 0.04);
-  scene.add(barH);
-  const barV = new THREE.Mesh(
-    new THREE.BoxGeometry(0.04, 0.52, 0.05),
-    new THREE.MeshStandardMaterial({ color: 0xfff8f0 }),
-  );
-  barV.position.set(x, y, z + 0.04);
-  scene.add(barV);
+  parent.add(glass);
 }
 
-function addPen(scene: THREE.Scene, x: number, z: number, animatables: THREE.Object3D[]) {
-  // soft pink heart-shaped-ish floor
+function addPen(
+  parent: THREE.Object3D,
+  ownedTextures: THREE.Texture[],
+  x: number,
+  z: number,
+  animatables: THREE.Object3D[],
+  obstacles: WorldObstacle[],
+  zonePickables: THREE.Object3D[],
+  batcher: InstancedBatcher,
+) {
+  // Tailored grass texture repeat for pen floor (y = 0.022)
+  const penGrassTex = makeGrassTextureWithRepeat(2.2, 2.2);
+  ownedTextures.push(penGrassTex);
   const floor = new THREE.Mesh(
-    new THREE.CircleGeometry(4.8, 48),
+    new THREE.CircleGeometry(4.85, 48),
     new THREE.MeshStandardMaterial({
-      color: 0xf8e4f0,
+      color: 0xfbe6f2,
       roughness: 0.92,
-      map: makeGrassTexture(),
+      map: penGrassTex,
     }),
   );
   floor.rotation.x = -Math.PI / 2;
-  floor.position.set(x, 0.03, z);
+  floor.position.set(x, 0.022, z);
   floor.receiveShadow = true;
-  scene.add(floor);
+  parent.add(floor);
 
-  // inner clover patch
+  // inner clover patch (clearly separated at y = 0.038!)
   const soft = new THREE.Mesh(
-    new THREE.CircleGeometry(3.2, 32),
-    new THREE.MeshStandardMaterial({ color: 0xd8f0a0, roughness: 1 }),
+    new THREE.CircleGeometry(3.0, 32),
+    new THREE.MeshStandardMaterial({ color: 0xd9f2a4, roughness: 1 }),
   );
   soft.rotation.x = -Math.PI / 2;
-  soft.position.set(x, 0.04, z);
-  scene.add(soft);
+  soft.position.set(x, 0.038, z);
+  soft.receiveShadow = true;
+  parent.add(soft);
 
-  // fence ring for breeding pen
-  const hasFence =
-    hasModel('pfPalisade') || hasModel('pfSalvageFence') || hasModel('kFenceSimple') || hasModel('kFenceLow');
-  if (hasFence) {
-    for (let i = 0; i < 16; i++) {
-      const a = (i / 16) * Math.PI * 2;
-      if (i === 12) {
-        placeFirst(
-          scene,
-          ['kFenceGate', 'pfPalisade'],
-          x + Math.cos(a) * 4.5,
-          z + Math.sin(a) * 4.5,
-          {
-            scale: 1.05,
-            rotY: a + Math.PI / 2,
-          },
-        );
-        continue;
-      }
-      placeAny(scene, FENCE_KEYS, x + Math.cos(a) * 4.5, z + Math.sin(a) * 4.5, {
-        scale: 1.05,
+  // Fence ring with generous OPEN SOUTH-WEST doorway facing spawn (0, 4.2)!
+  // Direction from pen (12, -8) to spawn (0, 4.2) is (-12, +12.2) -> angle ≈ 2.34 rad
+  const fenceR = 4.65;
+  const segCount = 16;
+  const doorwayAngle = Math.atan2(4.2 - z, 0 - x); // ≈ 2.35 rad
+  const hasFence = FENCE_KEYS.some(hasModel);
+
+  for (let i = 0; i < segCount; i++) {
+    const a = (i / segCount) * Math.PI * 2;
+    let diff = Math.abs(a - doorwayAngle);
+    if (diff > Math.PI) diff = Math.PI * 2 - diff;
+    // Wide open doorway (~3.8m gap)
+    if (diff < 0.45) continue;
+
+    const fx = x + Math.cos(a) * fenceR;
+    const fz = z + Math.sin(a) * fenceR;
+    if (hasFence) {
+      batcher.addAny(FENCE_KEYS, 1300 + i, fx, fz, {
+        targetHeight: 1.08,
         rotY: a + Math.PI / 2,
-        randomYaw: false,
+        castShadow: true,
+        receiveShadow: true,
       });
-    }
-    for (let i = 0; i < 12; i++) {
-      placeAny(scene, FLOWER_KEYS, x + Math.cos(i) * 2.2, z + Math.sin(i * 1.7) * 2.2, { scale: 1 });
-    }
-    placeAny(scene, BUSH_KEYS, x + 3.2, z + 2.5, { scale: 0.8 });
-    placeAny(scene, BUSH_KEYS, x - 3.2, z + 2.5, { scale: 0.8 });
-  } else {
-    const railMat = new THREE.MeshStandardMaterial({
-      color: 0xffb0d0,
-      roughness: 0.55,
-      emissive: 0xff8ec8,
-      emissiveIntensity: 0.08,
-    });
-    const postMat = new THREE.MeshStandardMaterial({ color: 0xffd0e8, roughness: 0.6 });
-
-    for (let i = 0; i < 20; i++) {
-      const a = (i / 20) * Math.PI * 2;
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 1.15, 8), postMat);
-      post.position.set(x + Math.cos(a) * 4.1, 0.55, z + Math.sin(a) * 4.1);
+    } else {
+      const post = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.08, 0.09, 1.05, 8),
+        new THREE.MeshStandardMaterial({ color: 0xffd0e8, roughness: 0.6 }),
+      );
+      post.position.set(fx, 0.52, fz);
       post.castShadow = true;
-      scene.add(post);
-      if (i % 4 === 0) {
-        const top = new THREE.Mesh(
-          new THREE.SphereGeometry(0.12, 8, 6),
-          new THREE.MeshStandardMaterial({ color: 0xff6eb4, emissive: 0xff6eb4, emissiveIntensity: 0.25 }),
-        );
-        top.position.set(x + Math.cos(a) * 4.1, 1.2, z + Math.sin(a) * 4.1);
-        scene.add(top);
-      }
+      parent.add(post);
     }
-
-    for (let i = 0; i < 20; i++) {
-      const a0 = (i / 20) * Math.PI * 2;
-      const a1 = ((i + 1) / 20) * Math.PI * 2;
-      const p0 = new THREE.Vector3(x + Math.cos(a0) * 4.1, 0.7, z + Math.sin(a0) * 4.1);
-      const p1 = new THREE.Vector3(x + Math.cos(a1) * 4.1, 0.7, z + Math.sin(a1) * 4.1);
-      const mid = p0.clone().add(p1).multiplyScalar(0.5);
-      const dist = p0.distanceTo(p1);
-      const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, dist * 0.95, 8), railMat);
-      rail.position.copy(mid);
-      rail.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), p1.clone().sub(p0).normalize());
-      scene.add(rail);
-    }
+    // Accurate segmented circle obstacle along fenced arc only (doorway stays open!)
+    obstacles.push({ kind: 'circle', x: fx, z: fz, r: 0.65 });
   }
 
-  // floating heart balloon (Imagine art)
-  if (!addPropSprite(scene, 'propHeart', x, 2.6, z, 1.35, animatables, true)) {
-    const heartGroup = new THREE.Group();
-    const heartMat = new THREE.MeshStandardMaterial({
-      color: 0xff5aa8,
-      emissive: 0xff6eb4,
-      emissiveIntensity: 0.35,
-      roughness: 0.4,
-    });
-    const h1 = new THREE.Mesh(new THREE.SphereGeometry(0.32, 14, 12), heartMat);
-    const h2 = new THREE.Mesh(new THREE.SphereGeometry(0.32, 14, 12), heartMat);
-    const h3 = new THREE.Mesh(new THREE.ConeGeometry(0.38, 0.5, 4), heartMat);
-    h1.position.set(-0.18, 0.1, 0);
-    h2.position.set(0.18, 0.1, 0);
-    h3.rotation.x = Math.PI;
-    h3.position.set(0, -0.2, 0);
-    heartGroup.add(h1, h2, h3);
-    heartGroup.position.set(x, 2.4, z);
-    heartGroup.userData.bobHeart = true;
-    heartGroup.userData.baseY = 2.4;
-    scene.add(heartGroup);
-    animatables.push(heartGroup);
-  }
-
-  // soft pillows on ground
+  // Soft pillows inside pen
   for (let i = 0; i < 4; i++) {
-    const a = (i / 4) * Math.PI * 2 + 0.4;
+    const a = (i / 4) * Math.PI * 2 + 0.5;
     const pillow = new THREE.Mesh(
-      new THREE.SphereGeometry(0.35, 12, 10),
+      new THREE.SphereGeometry(0.36, 12, 10),
       new THREE.MeshStandardMaterial({
         color: i % 2 === 0 ? 0xffc0e0 : 0xc8b0ff,
         roughness: 0.9,
       }),
     );
-    pillow.scale.y = 0.4;
-    pillow.position.set(x + Math.cos(a) * 1.8, 0.12, z + Math.sin(a) * 1.8);
+    pillow.scale.y = 0.38;
+    pillow.position.set(x + Math.cos(a) * 1.9, 0.14, z + Math.sin(a) * 1.9);
     pillow.castShadow = true;
-    scene.add(pillow);
+    parent.add(pillow);
+  }
+
+  // Natural flowers around inner edge (no shadows)
+  for (let i = 0; i < 10; i++) {
+    const a = (i / 10) * Math.PI * 2 + 0.2;
+    batcher.addAny(FLOWER_KEYS, 1350 + i, x + Math.cos(a) * 3.55, z + Math.sin(a) * 3.55, {
+      targetHeight: 0.42,
+      castShadow: false,
+      receiveShadow: false,
+    });
+  }
+
+  // Floating bobbing heart sprite above breeding pen (also clickable!)
+  const heart = addPropSprite(parent, 'propHeart', x, 2.75, z, 1.4, animatables, true);
+  if (heart) {
+    heart.userData.zoneAction = 'breeding';
+    zonePickables.push(heart);
+  } else {
+    const hg = new THREE.Group();
+    const hm = new THREE.MeshStandardMaterial({
+      color: 0xff5aa8,
+      emissive: 0xff6eb4,
+      emissiveIntensity: 0.38,
+      roughness: 0.4,
+    });
+    const h1 = new THREE.Mesh(new THREE.SphereGeometry(0.32, 12, 10), hm);
+    const h2 = new THREE.Mesh(new THREE.SphereGeometry(0.32, 12, 10), hm);
+    const h3 = new THREE.Mesh(new THREE.ConeGeometry(0.38, 0.5, 4), hm);
+    h1.position.set(-0.18, 0.1, 0);
+    h2.position.set(0.18, 0.1, 0);
+    h3.rotation.x = Math.PI;
+    h3.position.set(0, -0.2, 0);
+    hg.add(h1, h2, h3);
+    hg.position.set(x, 2.55, z);
+    hg.userData.bobHeart = true;
+    hg.userData.baseY = 2.55;
+    parent.add(hg);
+    animatables.push(hg);
   }
 }
 
-function addMarket(scene: THREE.Scene, x: number, z: number, animatables: THREE.Object3D[]) {
+function addMarket(
+  parent: THREE.Object3D,
+  x: number,
+  z: number,
+  obstacles: WorldObstacle[],
+  zonePickables: THREE.Object3D[],
+  batcher: InstancedBatcher,
+) {
+  const stallScale = 1.65;
   const placed =
-    placeFirst(scene, ['pfMarketStall', 'bazaarStall'], x, z, {
-      scale: hasModel('pfMarketStall') ? 1.35 : 1.15,
+    placeModel(parent, 'pfMarketStall', x, z, {
+      scale: stallScale,
       rotY: Math.PI,
+      castShadow: true,
+      receiveShadow: true,
     }) != null;
 
+  // Obstacle neatly covers the stall behind the walkable yellow market ring (0, 14)
+  obstacles.push({ kind: 'box', x, z: z + 0.15, hw: 2.0, hd: 1.1 });
+  addZoneBoxProxy(parent, zonePickables, 'market', x, 1.8, z, 4.2, 3.6, 2.4);
+
   if (placed) {
-    placeFirst(scene, ['pfShopAwning', 'pfCorrugatedAwning', 'generalStore'], x + 7.5, z + 1.5, {
-      scale: hasModel('generalStore') && !hasModel('pfShopAwning') ? 0.95 : 1.2,
-      rotY: -0.35,
+    // Cozy bakery / market side dressing (no freestanding floating shop awning!)
+    placeFirst(parent, ['pfHotDogCart', 'pfHandCart'], x - 4.8, z - 0.3, {
+      targetHeight: 2.1,
+      rotY: 0.45,
     });
-    placeFirst(scene, ['pfCargoCrateA', 'crate'], x - 2.8, z + 1.6, { scale: 1.1, rotY: 0.4 });
-    placeFirst(scene, ['pfCargoCrateB', 'crate'], x - 2.2, z + 2.1, { scale: 0.95, rotY: -0.2 });
-    placeFirst(scene, ['pfBarrelA', 'pfBarrelB', 'foodBarrel'], x + 2.6, z + 1.4, {
-      scale: 1.3,
-      rotY: 0.3,
+    obstacles.push({ kind: 'circle', x: x - 4.8, z: z - 0.3, r: 1.15 });
+
+    placeFirst(parent, ['pfCargoCrateA'], x - 2.65, z + 0.3, { targetHeight: 0.95, rotY: 0.25 });
+    placeFirst(parent, ['pfCargoCrateB'], x - 2.2, z + 0.85, { targetHeight: 0.72, rotY: -0.3 });
+    placeFirst(parent, ['pfBarrelA', 'foodBarrel'], x + 2.55, z + 0.2, { targetHeight: 1.0, rotY: 0.3 });
+    placeFirst(parent, ['pfBarrelB'], x + 3.25, z + 0.55, { targetHeight: 0.85, rotY: -0.5 });
+    placeFirst(parent, ['pfSandwichSign', 'pfSignA', 'kSign'], x + 3.1, z - 1.25, {
+      targetHeight: 1.2,
+      rotY: Math.PI - 0.35,
     });
-    placeFirst(scene, ['pfBarrelB', 'foodBarrel'], x + 3.3, z + 1.1, { scale: 1.1, rotY: -0.5 });
-    placeFirst(scene, ['pfHotDogCart', 'pfHandCart'], x - 5.5, z + 0.5, { scale: 1.1, rotY: 0.6 });
-    placeFirst(scene, ['pfSandwichSign', 'pfSignA', 'kSign'], x - 4, z + 2, {
-      scale: 1.2,
-      rotY: 0.4,
-    });
-    for (let i = 0; i < Math.min(18, MARKET_GOODS.length); i++) {
+    placeFirst(parent, ['pfFlowerPlanterB'], x - 2.8, z - 0.85, { targetHeight: 0.48, rotY: 0.15 });
+    placeFirst(parent, ['pfFlowerPlanterA'], x + 4.3, z - 0.65, { targetHeight: 0.46, rotY: -0.3 });
+
+    // Place MARKET_GOODS neatly INSIDE stall counter bounds!
+    // Native stall-body: x[-0.98,0.98], z[-0.566,0.566], counter Y=0.90, crates x[-0.69,0.68] z[-0.21,0.21]
+    const counterY = 0.9 * stallScale;
+    const cols = 6;
+    const rows = 2;
+    const count = Math.min(cols * rows, MARKET_GOODS.length);
+    for (let i = 0; i < count; i++) {
       const g = MARKET_GOODS[i]!;
-      const ox = ((i % 6) - 2.5) * 0.55;
-      const oz = Math.floor(i / 6) * 0.45 - 0.2;
-      placeModel(scene, g, x + ox, z + oz + 0.3, {
-        scale: 1.35,
-        y: 0.95,
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const ox = ((col - (cols - 1) / 2) / cols) * 1.18 * stallScale;
+      const oz = (row - 0.5) * 0.24 * stallScale;
+      batcher.add(g, x + ox, z + oz, {
+        targetHeight: 0.28 + hash2(i, 42) * 0.08,
+        y: counterY + 0.02,
         rotY: hash2(i, 40) * Math.PI * 2,
+        castShadow: false,
+        receiveShadow: true,
+        seatOnGround: true,
       });
     }
-    addPropSprite(scene, 'propMarket', x, 3.2, z + 0.4, 2.1, animatables, true);
+
+    // Static roof sign billboard (spin = false so it never bobs vertically!)
+    const sign = addPropSprite(parent, 'propMarket', x, 4.15, z + 0.15, 2.0, undefined, false);
+    if (sign) {
+      sign.userData.zoneAction = 'market';
+      zonePickables.push(sign);
+    }
     return;
   }
 
+  // Procedural fallback stall
   const wood = makeWoodTexture();
-  const hasArt = !!getEnvTexture('propMarket');
-
-  // platform
-  const platform = new THREE.Mesh(
-    new RoundedBoxGeometry(5.5, 0.25, 3.2, 3, 0.06),
-    new THREE.MeshStandardMaterial({ map: wood, roughness: 0.85 }),
-  );
-  platform.position.set(x, 0.12, z);
-  platform.receiveShadow = true;
-  platform.castShadow = true;
-  scene.add(platform);
-
   const counter = new THREE.Mesh(
-    new RoundedBoxGeometry(4.2, 1.0, 1.4, 4, 0.12),
+    new RoundedBoxGeometry(3.8, 1.0, 1.4, 4, 0.12),
     new THREE.MeshStandardMaterial({ map: wood, color: 0xe8c898 }),
   );
-  counter.position.set(x, 0.7, z);
+  counter.position.set(x, 0.6, z);
   counter.castShadow = true;
-  scene.add(counter);
-
-  // poles
-  const poleMat = new THREE.MeshStandardMaterial({ color: 0xf5e6c8, map: wood });
-  for (const dx of [-2.0, 2.0]) {
-    for (const dz of [-0.9, 0.9]) {
-      const pole = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.07, 0.08, hasArt ? 2.6 : 2.3, 8),
-        poleMat,
-      );
-      pole.position.set(x + dx, hasArt ? 1.3 : 1.15, z + dz);
-      pole.castShadow = true;
-      scene.add(pole);
-    }
-  }
-
-  // goods on counter
-  const goods = [
-    { c: 0xff8ec8, x: -1.2 },
-    { c: 0x7ef0c8, x: -0.4 },
-    { c: 0xc8a0ff, x: 0.4 },
-    { c: 0xffe866, x: 1.2 },
-  ];
-  for (const g of goods) {
-    const item = new THREE.Mesh(
-      new THREE.SphereGeometry(0.28, 12, 10),
-      new THREE.MeshStandardMaterial({
-        color: g.c,
-        roughness: 0.4,
-        emissive: g.c,
-        emissiveIntensity: 0.1,
-      }),
-    );
-    item.position.set(x + g.x, 1.4, z);
-    item.castShadow = true;
-    scene.add(item);
-  }
-
-  // market awning + coin (Imagine art preferred)
-  if (addPropSprite(scene, 'propMarket', x, 2.85, z + 0.15, 2.4, animatables, true)) {
-    // done — art covers the awning
-  } else {
-    const awningColors = [0xff8ec8, 0xffffff, 0xff8ec8, 0xffffff, 0xff8ec8];
-    for (let i = 0; i < 5; i++) {
-      const stripe = new THREE.Mesh(
-        new THREE.BoxGeometry(0.88, 0.1, 2.4),
-        new THREE.MeshStandardMaterial({ color: awningColors[i], roughness: 0.7 }),
-      );
-      stripe.position.set(x - 1.76 + i * 0.88, 2.35, z + 0.15);
-      stripe.rotation.x = -0.15;
-      stripe.castShadow = true;
-      scene.add(stripe);
-    }
-    const coin = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.45, 0.45, 0.1, 24),
-      new THREE.MeshStandardMaterial({
-        color: 0xffd700,
-        metalness: 0.75,
-        roughness: 0.25,
-        emissive: 0xffaa00,
-        emissiveIntensity: 0.25,
-      }),
-    );
-    coin.rotation.x = Math.PI / 2;
-    coin.position.set(x, 3.0, z);
-    coin.userData.spin = true;
-    coin.castShadow = true;
-    scene.add(coin);
-    animatables.push(coin);
-  }
+  parent.add(counter);
+  addPropSprite(parent, 'propMarket', x, 3.2, z + 0.15, 2.1, undefined, false);
 }
 
-function addPond(scene: THREE.Scene, x: number, z: number, animatables: THREE.Object3D[]) {
-  const placed =
-    placeFirst(scene, ['pfWaterBlob', 'waterPond'], x, z, {
-      scale: hasModel('pfWaterBlob') ? 2.4 : 1.55,
-      rotY: 0.4,
-    }) != null;
+function addPond(
+  parent: THREE.Object3D,
+  x: number,
+  z: number,
+  animatables: THREE.Object3D[],
+  obstacles: WorldObstacle[],
+  batcher: InstancedBatcher,
+): THREE.ShaderMaterial {
+  const rx = 4.3;
+  const rz = 3.2;
 
-  if (placed) {
-    for (const [dx, dz] of [
-      [4.2, 1.5],
-      [-4, -1],
-      [3.5, -2.5],
-      [-3.2, 2.2],
-      [1.5, 4],
-      [-2, -3.8],
-    ] as const) {
-      placeAny(scene, BUSH_KEYS, x + dx, z + dz, { scale: 0.85 + hash2(dx + 50) * 0.3 });
+  // Obstacle keeps player & squishies from walking onto water
+  obstacles.push({ kind: 'circle', x, z, r: 3.15 });
+
+  // Soft sandy/pebble shore bank (y = 0.012)
+  const bank = new THREE.Mesh(
+    new THREE.CircleGeometry(1, 48),
+    new THREE.MeshStandardMaterial({ color: 0xdfd0a6, roughness: 1 }),
+  );
+  bank.scale.set(rx + 0.75, rz + 0.72, 1);
+  bank.rotation.x = -Math.PI / 2;
+  bank.position.set(x, 0.012, z);
+  bank.receiveShadow = true;
+  parent.add(bank);
+
+  // Gorgeous animated translucent pond shader (y = 0.052)
+  const pondMat = createPondShaderMaterial();
+  const water = new THREE.Mesh(new THREE.CircleGeometry(1, 56), pondMat);
+  water.scale.set(rx, rz, 1);
+  water.rotation.x = -Math.PI / 2;
+  water.position.set(x, 0.052, z);
+  parent.add(water);
+
+  // Cute wooden dock extending gently from south shore toward pasture path
+  const wood = makeWoodTexture();
+  const plankMat = new THREE.MeshStandardMaterial({ map: wood, roughness: 0.85, color: 0xd8aa78 });
+  for (let i = 0; i < 6; i++) {
+    const plank = new THREE.Mesh(new RoundedBoxGeometry(1.45, 0.08, 0.34, 2, 0.02), plankMat);
+    plank.position.set(x, 0.14, z + rz - 0.65 + i * 0.38);
+    plank.castShadow = true;
+    plank.receiveShadow = true;
+    parent.add(plank);
+  }
+  for (const dx of [-0.62, 0.62]) {
+    for (const dz of [-0.5, 0.85]) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 0.55, 8), plankMat);
+      post.position.set(x + dx, 0.22, z + rz + dz);
+      post.castShadow = true;
+      parent.add(post);
     }
-    for (let i = 0; i < 10; i++) {
-      const a = (i / 10) * Math.PI * 2;
-      placeAny(scene, GRASS_KEYS, x + Math.cos(a) * 4.2, z + Math.sin(a) * 4.2, { scale: 0.9 });
-      placeAny(scene, ROCK_KEYS, x + Math.cos(a + 0.3) * 4.6, z + Math.sin(a + 0.3) * 4.6, {
-        scale: 0.7,
-      });
-      if (i % 3 === 0) {
-        placeFirst(scene, ['pfCattail', 'pfFern'], x + Math.cos(a) * 3.8, z + Math.sin(a) * 3.8, {
-          scale: 1.1,
-        });
-      }
-    }
-    placeFirst(scene, ['pfParkBench', 'platformBench'], x + 5.5, z, {
-      scale: 1,
-      rotY: -Math.PI / 2,
-    });
-    placeFirst(scene, ['pfWaterButt'], x - 5.2, z + 0.5, { scale: 1.05, rotY: 0.4 });
-    placeFirst(scene, ['pfMushroom', 'kMushroomRed'], x - 4.5, z + 1.2, { scale: 1.15 });
-    return;
   }
 
-  // sandy bank
-  const bank = new THREE.Mesh(
-    new THREE.CircleGeometry(4.6, 40),
-    new THREE.MeshStandardMaterial({ color: 0xe0d0a0, roughness: 1 }),
-  );
-  bank.rotation.x = -Math.PI / 2;
-  bank.position.set(x, 0.02, z);
-  bank.receiveShadow = true;
-  scene.add(bank);
-
-  // water layers for depth
-  const water = new THREE.Mesh(
-    new THREE.CircleGeometry(3.6, 48),
-    new THREE.MeshStandardMaterial({
-      color: 0x4ec4e8,
-      roughness: 0.12,
-      metalness: 0.45,
-      transparent: true,
-      opacity: 0.82,
-      emissive: 0x3aa8d0,
-      emissiveIntensity: 0.1,
-    }),
-  );
-  water.rotation.x = -Math.PI / 2;
-  water.position.set(x, 0.06, z);
-  water.userData.water = true;
-  scene.add(water);
-  animatables.push(water);
-
-  // lily pads
-  for (let i = 0; i < 5; i++) {
-    const a = (i / 5) * Math.PI * 2 + 0.3;
-    const pad = new THREE.Mesh(
-      new THREE.CircleGeometry(0.35 + Math.random() * 0.15, 12),
-      new THREE.MeshStandardMaterial({ color: 0x4caf60, roughness: 0.7, side: THREE.DoubleSide }),
-    );
+  // Drifting lily pads + tiny lotus blossoms
+  const padMat = new THREE.MeshStandardMaterial({
+    color: 0x4db364,
+    roughness: 0.68,
+    side: THREE.DoubleSide,
+  });
+  const lotusMat = new THREE.MeshStandardMaterial({
+    color: 0xff9ec8,
+    emissive: 0xff7fb6,
+    emissiveIntensity: 0.14,
+    roughness: 0.5,
+  });
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2 + 0.35;
+    const grp = new THREE.Group();
+    const pad = new THREE.Mesh(new THREE.CircleGeometry(0.32 + hash2(i, 71) * 0.16, 14, 0, Math.PI * 1.82), padMat);
     pad.rotation.x = -Math.PI / 2;
-    pad.position.set(x + Math.cos(a) * 1.8, 0.08, z + Math.sin(a) * 1.8);
-    scene.add(pad);
+    grp.add(pad);
 
     if (i % 2 === 0) {
-      const flower = new THREE.Mesh(
-        new THREE.SphereGeometry(0.1, 8, 6),
-        new THREE.MeshStandardMaterial({ color: 0xff8ec8, emissive: 0xff8ec8, emissiveIntensity: 0.15 }),
-      );
-      flower.position.set(pad.position.x, 0.15, pad.position.z);
-      scene.add(flower);
+      const blossom = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6), lotusMat);
+      blossom.position.y = 0.06;
+      blossom.scale.y = 0.72;
+      grp.add(blossom);
+    }
+    const dist = 0.46 + hash2(i, 72) * 0.24;
+    grp.position.set(
+      x + Math.cos(a) * rx * dist,
+      0.085,
+      z + Math.sin(a) * rz * dist,
+    );
+    grp.userData.bobLily = true;
+    grp.userData.baseY = 0.085;
+    grp.userData.phase = hash2(i, 73) * Math.PI * 2;
+    parent.add(grp);
+    animatables.push(grp);
+  }
+
+  // Shore rocks, cattails, bushes, bench & brass water butt
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const px = x + Math.cos(a) * (rx + 0.38);
+    const pz = z + Math.sin(a) * (rz + 0.35);
+    // Keep south dock opening clean
+    if (Math.abs(px - x) < 1.3 && pz > z + rz - 0.3) continue;
+
+    batcher.addAny(ROCK_KEYS, 1400 + i, px, pz, {
+      targetHeight: 0.35 + hash2(i, 74) * 0.28,
+      castShadow: false,
+      receiveShadow: true,
+    });
+    if (i % 2 === 0) {
+      batcher.add('pfCattail', x + Math.cos(a + 0.14) * (rx + 0.08), z + Math.sin(a + 0.14) * (rz + 0.08), {
+        targetHeight: 1.15 + hash2(i, 75) * 0.35,
+        castShadow: false,
+      });
+    }
+    if (i % 3 === 1) {
+      batcher.addAny(BUSH_KEYS, 1450 + i, x + Math.cos(a) * (rx + 1.15), z + Math.sin(a) * (rz + 1.1), {
+        targetHeight: 0.9,
+        castShadow: true,
+      });
     }
   }
+  placeFirst(parent, ['pfParkBench'], x + 5.6, z + 0.4, { targetHeight: 0.95, rotY: -Math.PI / 2 });
+  placeFirst(parent, ['pfWaterButt'], x - 5.2, z + 0.6, { targetHeight: 1.15, rotY: 0.4 });
+  placeFirst(parent, ['pfMushroom', 'kMushroomRed'], x - 4.7, z + 1.3, {
+    targetHeight: 0.42,
+    castShadow: false,
+  });
 
-  // reeds
-  for (let i = 0; i < 12; i++) {
-    const a = Math.random() * Math.PI * 2;
-    const r = 3.4 + Math.random() * 0.8;
-    const reed = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.03, 0.04, 0.9 + Math.random() * 0.4, 5),
-      new THREE.MeshStandardMaterial({ color: 0x5a9e48 }),
-    );
-    reed.position.set(x + Math.cos(a) * r, 0.45, z + Math.sin(a) * r);
-    reed.rotation.z = (Math.random() - 0.5) * 0.25;
-    scene.add(reed);
-  }
-
-  // rocks
-  for (let i = 0; i < 6; i++) {
-    const a = (i / 6) * Math.PI * 2;
-    const rock = new THREE.Mesh(
-      new THREE.DodecahedronGeometry(0.25 + Math.random() * 0.15, 1),
-      new THREE.MeshStandardMaterial({ color: 0xb0a898, roughness: 0.9 }),
-    );
-    rock.position.set(x + Math.cos(a) * 4.0, 0.12, z + Math.sin(a) * 4.0);
-    rock.rotation.set(Math.random(), Math.random(), Math.random());
-    rock.castShadow = true;
-    scene.add(rock);
-  }
+  return pondMat;
 }
 
-function addYardProps(scene: THREE.Scene) {
-  const lamps: [number, number][] = [
-    [-4.2, 5.5],
-    [4.2, 5.5],
-    [-11, -4],
-    [11, -4],
-    [-4, 12],
-    [4, 12],
-    [-8, -14],
-    [8, -14],
-  ];
-  for (const [lx, lz] of lamps) {
-    placeFirst(scene, ['pfLanternPost', 'pfDockLantern', 'pfBrassLamp', 'platformGasLamp'], lx, lz, {
-      scale: 0.95,
-    });
-    const light = new THREE.PointLight(0xffc878, 0.35, 8, 2);
-    light.position.set(lx, 2.4, lz);
-    scene.add(light);
-  }
-  placeFirst(scene, ['pfParkBench', 'platformBench'], 3.8, 0.5, { scale: 1, rotY: -0.6 });
-  placeFirst(scene, ['pfParkBench', 'platformBench'], -3.8, 0.5, { scale: 1, rotY: 0.6 });
-  placeFirst(scene, ['pfPicnic', 'pfCampPicnic', 'platformBench'], -14, -10.5, {
-    scale: 0.95,
-    rotY: 0.9,
-  });
-  placeFirst(scene, ['pfParkBench', 'platformBench'], 14, 12, { scale: 0.95, rotY: -0.4 });
-  placeFirst(scene, ['pfHaystack', 'hayBale'], 8, -12, { scale: 1, rotY: 0.5 });
-  placeFirst(scene, ['pfHaystack', 'hayBale'], 9, -12.8, { scale: 0.85, rotY: -0.3 });
-  placeFirst(scene, ['pfHaystack', 'hayBale'], 8.4, -11.4, { scale: 0.75, rotY: 1.1 });
-  placeFirst(scene, ['pfCargoCrateA', 'crate'], -9.5, -10, { scale: 1.1, rotY: 0.2 });
-  placeFirst(scene, ['pfBevCrate', 'crate'], -8.8, -10.6, { scale: 0.9, rotY: -0.5 });
-  placeFirst(scene, ['pfMeadowTile', 'pfGrassTile', 'grassPasture'], 12, -12.5, {
-    scale: 0.6,
-    y: 0.01,
-  });
-  placeFirst(scene, ['pfMeadowTile', 'grassPasture'], -2, -18, {
-    scale: 0.55,
-    y: 0.01,
-    rotY: 0.8,
-  });
-  placeFirst(scene, ['pfGrassTile', 'countrysideGrass'], 16, 4, {
-    scale: 0.45,
-    y: 0.01,
-    rotY: 1.2,
-  });
-  placeFirst(scene, ['pfPaperLantern'], 0, 8, { scale: 1.2, y: 2.2 });
-}
-
-function addFarmhouse(scene: THREE.Scene, x: number, z: number) {
+function addFarmhouse(
+  parent: THREE.Object3D,
+  x: number,
+  z: number,
+  obstacles: WorldObstacle[],
+  smokeGroup: THREE.Group,
+  smokeTex: THREE.CanvasTexture,
+  animatables: THREE.Object3D[],
+  batcher: InstancedBatcher,
+) {
+  // Generously scaled Mushroom Cottage (5.2m tall, towering warmly over ~2.2m farmer!)
+  const faceAngle = Math.atan2(4.2 - z, 0 - x);
   const placed =
-    placeFirst(scene, ['pfMushroomCottage', 'farmhouse', 'pfLogCabin'], x, z, {
-      scale: hasModel('pfMushroomCottage') ? 1.25 : 1.1,
-      rotY: Math.PI,
+    placeModel(parent, 'pfMushroomCottage', x, z, {
+      targetHeight: 5.2,
+      rotY: faceAngle,
+      castShadow: true,
+      receiveShadow: true,
     }) != null;
 
+  obstacles.push({ kind: 'circle', x, z, r: 2.75 });
+  addChimneySmoke(smokeGroup, smokeTex, x - 0.6, 5.15, z - 0.4, animatables);
+
   if (placed) {
-    placeFirst(scene, ['pfLanternPost', 'platformGasLamp'], x + 2.8, z + 2.6, { scale: 0.95 });
-    placeFirst(scene, ['pfLanternPost', 'platformGasLamp'], x - 2.8, z + 2.6, { scale: 0.95 });
-    placeAny(scene, BUSH_KEYS, x - 3.4, z + 1.8, { scale: 0.95 });
-    placeAny(scene, BUSH_KEYS, x + 3.6, z + 1.5, { scale: 0.85 });
-    placeAny(scene, FLOWER_KEYS, x - 2.2, z + 2.8, { scale: 1.1 });
-    placeAny(scene, FLOWER_KEYS, x + 2.2, z + 2.8, { scale: 1.1 });
-    placeAny(scene, FLOWER_KEYS, x, z + 3.2, { scale: 1.15 });
-    placeFirst(scene, ['pfPathRound', 'kPathStoneCircle'], x, z + 3.8, { scale: 0.7, y: 0.02 });
-    placeFirst(scene, ['pfBirdhouse'], x + 4.2, z - 1.2, { scale: 1.05, rotY: -0.5 });
-    placeFirst(scene, ['pfLedgePlanter', 'pfPlanter'], x - 4, z + 0.5, { scale: 1.1, rotY: 0.3 });
+    batcher.add('pfPathRound', x + 2.8, z + 1.1, {
+      targetWidth: 1.6,
+      y: 0.028,
+      castShadow: false,
+      receiveShadow: true,
+    });
+    placeFirst(parent, ['pfFlowerPlanterA'], x + 2.4, z + 2.4, { targetHeight: 0.52, rotY: faceAngle });
+    placeFirst(parent, ['pfFlowerPlanterB'], x - 2.6, z + 2.2, { targetHeight: 0.54, rotY: faceAngle + 0.25 });
+    placeFirst(parent, ['pfBirdhouse'], x + 3.4, z - 1.6, { targetHeight: 1.8, rotY: -0.4 });
+    placeFirst(parent, ['pfLedgePlanter'], x - 3.2, z - 0.6, { targetHeight: 0.5, rotY: 0.6 });
+    batcher.addAny(BUSH_KEYS, 1500, x - 3.2, z + 1.2, { targetHeight: 1.05, castShadow: true });
+    batcher.addAny(BUSH_KEYS, 1501, x + 2.2, z - 2.7, { targetHeight: 0.95, castShadow: true });
     return;
   }
 
+  // Procedural fallback cottage
   const stucco = makeStuccoTexture('#fff5e8');
-  const wood = makeWoodTexture();
-
   const body = new THREE.Mesh(
-    new RoundedBoxGeometry(4.2, 2.7, 3.6, 5, 0.2),
+    new RoundedBoxGeometry(4.0, 2.7, 3.6, 5, 0.2),
     new THREE.MeshStandardMaterial({ map: stucco, roughness: 0.88 }),
   );
   body.position.set(x, 1.35, z);
   body.castShadow = true;
   body.receiveShadow = true;
-  scene.add(body);
-
-  const porch = new THREE.Mesh(
-    new RoundedBoxGeometry(3.2, 0.14, 1.25, 3, 0.05),
-    new THREE.MeshStandardMaterial({ color: 0xe8d8c0, map: wood }),
-  );
-  porch.position.set(x, 2.2, z + 2.2);
-  porch.castShadow = true;
-  scene.add(porch);
-
-  for (const dx of [-1.2, 1.2]) {
-    const col = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.09, 0.1, 2.1, 12),
-      new THREE.MeshStandardMaterial({ map: wood }),
-    );
-    col.position.set(x + dx, 1.05, z + 2.4);
-    col.castShadow = true;
-    scene.add(col);
-    const cap = new THREE.Mesh(
-      new THREE.SphereGeometry(0.12, 10, 8),
-      new THREE.MeshStandardMaterial({ color: 0xe8d0a8 }),
-    );
-    cap.position.set(x + dx, 2.15, z + 2.4);
-    scene.add(cap);
-  }
-
+  parent.add(body);
   const roof = new THREE.Mesh(
-    new THREE.ConeGeometry(3.55, 1.85, 4, 1),
+    new THREE.ConeGeometry(3.4, 1.9, 4, 1),
     new THREE.MeshStandardMaterial({ color: 0xe07070, roughness: 0.62 }),
   );
   roof.position.set(x, 3.55, z);
   roof.rotation.y = Math.PI / 4;
   roof.castShadow = true;
-  scene.add(roof);
-
-  const chimney = new THREE.Mesh(
-    new RoundedBoxGeometry(0.5, 1.0, 0.5, 3, 0.07),
-    new THREE.MeshStandardMaterial({ color: 0xa89080 }),
-  );
-  chimney.position.set(x - 1.2, 3.8, z - 0.6);
-  scene.add(chimney);
-
-  const door = new THREE.Mesh(
-    new RoundedBoxGeometry(0.95, 1.5, 0.12, 3, 0.05),
-    new THREE.MeshStandardMaterial({ color: 0x6b3f2a, map: wood }),
-  );
-  door.position.set(x, 0.75, z + 1.85);
-  scene.add(door);
-
-  addWindow(scene, x - 1.2, 1.6, z + 1.82);
-  addWindow(scene, x + 1.2, 1.6, z + 1.82);
-
-  for (const dx of [-1.2, 1.2]) {
-    const box = new THREE.Mesh(
-      new RoundedBoxGeometry(0.7, 0.22, 0.28, 2, 0.05),
-      new THREE.MeshStandardMaterial({ color: 0xc07040 }),
-    );
-    box.position.set(x + dx, 1.15, z + 1.95);
-    scene.add(box);
-    for (let i = 0; i < 3; i++) {
-      const bloom = new THREE.Mesh(
-        new THREE.SphereGeometry(0.1, 10, 8),
-        new THREE.MeshStandardMaterial({
-          color: i === 1 ? 0xffe066 : 0xff6eb4,
-          roughness: 0.55,
-        }),
-      );
-      bloom.position.set(x + dx + (i - 1) * 0.14, 1.35, z + 1.95);
-      scene.add(bloom);
-    }
-  }
-
-  const mat = new THREE.Mesh(
-    new RoundedBoxGeometry(1.2, 0.05, 0.6, 2, 0.02),
-    new THREE.MeshStandardMaterial({ color: 0xd08060 }),
-  );
-  mat.position.set(x, 0.03, z + 2.4);
-  scene.add(mat);
+  parent.add(roof);
 }
 
+function addYardProps(
+  parent: THREE.Object3D,
+  glowTex: THREE.CanvasTexture,
+  lanternHalos: THREE.Sprite[],
+  lanternBulbs: THREE.Mesh[],
+  obstacles: WorldObstacle[],
+  animatables: THREE.Object3D[],
+  batcher: InstancedBatcher,
+): THREE.Sprite | null {
+  // 8 cozy lantern posts using cheap emissive bulbs + additive warm halos (NO extra PointLights!)
+  const lamps: [number, number][] = [
+    [-4.6, 6.2],
+    [4.6, 6.2],
+    [-9.5, -4.5],
+    [9.5, -4.5],
+    [-3.6, 12.2],
+    [3.6, 12.2],
+    [-5.8, -12.6],
+    [5.8, -12.6],
+  ];
+  for (let i = 0; i < lamps.length; i++) {
+    const [lx, lz] = lamps[i]!;
+    placeFirst(parent, ['pfLanternPost', 'pfDockLantern', 'pfBrassLamp'], lx, lz, {
+      targetHeight: 2.45,
+      castShadow: true,
+    });
+    const bulb = new THREE.Mesh(
+      new THREE.SphereGeometry(0.11, 8, 6),
+      new THREE.MeshBasicMaterial({ color: 0xffe4a0, transparent: true, opacity: 0.45 }),
+    );
+    bulb.position.set(lx, 2.22, lz);
+    parent.add(bulb);
+    lanternBulbs.push(bulb);
+
+    const haloMat = new THREE.SpriteMaterial({
+      map: glowTex,
+      color: 0xffc878,
+      transparent: true,
+      opacity: 0.14,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const halo = new THREE.Sprite(haloMat);
+    halo.position.set(lx, 2.22, lz);
+    halo.scale.set(2.2, 2.2, 1);
+    parent.add(halo);
+    lanternHalos.push(halo);
+  }
+
+  // Seating benches flanking the courtyard (clear of paths & spawn!)
+  placeFirst(parent, ['pfParkBench'], 5.8, 1.5, { targetHeight: 0.92, rotY: -0.95 });
+  placeFirst(parent, ['pfPicnic', 'pfCampPicnic'], -14.8, -10.8, { targetHeight: 0.85, rotY: 0.8 });
+  placeFirst(parent, ['pfParkBench'], 14.5, 11.5, { targetHeight: 0.92, rotY: -0.5 });
+
+  // Warm cozy campfire nook east of courtyard (balancing Mushroom Cottage on west!)
+  const cfx = 8.2;
+  const cfz = 4.2;
+  placeModel(parent, 'kCampfire', cfx, cfz, {
+    targetWidth: 1.45,
+    castShadow: false,
+    receiveShadow: true,
+  });
+  obstacles.push({ kind: 'circle', x: cfx, z: cfz, r: 0.85 });
+
+  const ember = new THREE.Mesh(
+    new THREE.SphereGeometry(0.22, 8, 6),
+    new THREE.MeshBasicMaterial({ color: 0xff9a3c }),
+  );
+  ember.position.set(cfx, 0.22, cfz);
+  parent.add(ember);
+
+  const cfHalo = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: glowTex,
+      color: 0xff8c42,
+      transparent: true,
+      opacity: 0.45,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  cfHalo.position.set(cfx, 0.55, cfz);
+  cfHalo.scale.set(1.65, 1.65, 1);
+  parent.add(cfHalo);
+
+  // Cute seating log beside campfire
+  placeFirst(parent, ['pfFallenLog', 'kLog'], cfx + 1.55, cfz + 0.5, {
+    targetWidth: 1.8,
+    rotY: -1.15,
+  });
+
+  // Cozy haystacks & crates framing the pasture & workshop
+  batcher.add('pfHaystack', 7.8, -13.6, { targetHeight: 1.35, rotY: 0.5, castShadow: true });
+  batcher.add('pfHaystack', 8.9, -14.2, { targetHeight: 1.05, rotY: -0.3, castShadow: true });
+
+  // Subtle decorative flowerbed ring around central courtyard
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2 + 0.14;
+    const fx = Math.cos(a) * 6.0;
+    const fz = 4.2 + Math.sin(a) * 6.0;
+    if (
+      distToSegment(fx, fz, 0, 4.2, -12, -8) < 1.35 ||
+      distToSegment(fx, fz, 0, 4.2, 12, -8) < 1.35 ||
+      distToSegment(fx, fz, 0, 4.2, 0, 14) < 1.35 ||
+      distToSegment(fx, fz, 0, 4.2, 0, -13.2) < 1.35
+    ) {
+      continue;
+    }
+    batcher.addAny(FLOWER_KEYS, 1600 + i, fx, fz, {
+      targetHeight: 0.44,
+      castShadow: false,
+      receiveShadow: false,
+    });
+  }
+
+  // Silence unused lint check if no animatables added here
+  void animatables;
+  return cfHalo;
+}
+
+function addAmbientDressing(
+  parent: THREE.Object3D,
+  obstacles: WorldObstacle[],
+  batcher: InstancedBatcher,
+) {
+  // Background landmark structures with proper collision obstacles
+  placeFirst(parent, ['pfGreenhouse'], -20.5, -1.5, { targetHeight: 3.3, rotY: 0.25 });
+  obstacles.push({ kind: 'box', x: -20.5, z: -1.5, hw: 4.1, hd: 2.2 });
+
+  placeFirst(parent, ['pfWaterTower', 'pfSilo'], 20.5, -4.5, { targetHeight: 8.5, rotY: 0.3 });
+  obstacles.push({ kind: 'circle', x: 20.5, z: -4.5, r: 1.9 });
+
+  placeFirst(parent, ['pfOuthouse'], -21.5, 6.2, { targetHeight: 2.5, rotY: 0.5 });
+  obstacles.push({ kind: 'box', x: -21.5, z: 6.2, hw: 1.1, hd: 1.1 });
+
+  placeModel(parent, 'kTent', 21.8, -11.2, { targetHeight: 2.1, rotY: -0.95 });
+  obstacles.push({ kind: 'circle', x: 21.8, z: -11.2, r: 1.4 });
+
+  placeFirst(parent, ['pfBirdhouse'], 10.6, 8.2, { targetHeight: 1.85, rotY: -0.4 });
+  batcher.add('pfMushroom', -17.5, -9.8, { targetHeight: 0.42, castShadow: false });
+  batcher.add('kMushroomTan', 15.2, 9.8, { targetHeight: 0.44, castShadow: false });
+  batcher.add('pfFern', -16.5, -10.5, { targetHeight: 0.65, castShadow: false });
+  batcher.add('kStump', -15.5, -11.2, { targetHeight: 0.5, castShadow: true });
+}
+
+// ─── Procedural Fallbacks ───────────────────────────────
+
+function addFallbackTree(parent: THREE.Object3D, x: number, z: number, scale = 1) {
+  const trunk = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.18 * scale, 0.28 * scale, 1.6 * scale, 8),
+    new THREE.MeshStandardMaterial({ color: 0xb68658, roughness: 0.88, map: makeWoodTexture() }),
+  );
+  trunk.position.set(x, 0.8 * scale, z);
+  trunk.castShadow = true;
+  parent.add(trunk);
+
+  const leafMat = new THREE.MeshStandardMaterial({ map: makeLeavesTexture(), roughness: 0.72 });
+  const canopy = new THREE.Mesh(new THREE.SphereGeometry(1.15 * scale, 12, 10), leafMat);
+  canopy.position.set(x, 2.2 * scale, z);
+  canopy.scale.y = 0.9;
+  canopy.castShadow = true;
+  parent.add(canopy);
+}
+
+function addFallbackBush(parent: THREE.Object3D, x: number, z: number, targetH: number) {
+  const b = new THREE.Mesh(
+    new THREE.SphereGeometry(targetH * 0.58, 10, 8),
+    new THREE.MeshStandardMaterial({ map: makeLeavesTexture(), color: 0xe8ffe8, roughness: 0.8 }),
+  );
+  b.position.set(x, targetH * 0.42, z);
+  b.scale.y = 0.78;
+  b.castShadow = true;
+  parent.add(b);
+}
+
+function addFallbackFlower(parent: THREE.Object3D, x: number, z: number, seed: number) {
+  const colors = [0xff6eb4, 0xffe066, 0x8ec8ff, 0xc8a0ff, 0xff9f6e];
+  const color = colors[seed % colors.length]!;
+  const petal = new THREE.Mesh(
+    new THREE.SphereGeometry(0.14, 6, 5),
+    new THREE.MeshStandardMaterial({ color, roughness: 0.55 }),
+  );
+  petal.position.set(x, 0.22, z);
+  petal.scale.y = 0.5;
+  parent.add(petal);
+}
+
+function addFallbackGrassTuft(parent: THREE.Object3D, x: number, z: number, seed: number) {
+  const mat = new THREE.MeshStandardMaterial({ color: 0x4aab40, roughness: 0.9 });
+  const blade = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.34, 4), mat);
+  blade.position.set(x, 0.16, z);
+  blade.rotation.z = (hash2(seed, 51) - 0.5) * 0.35;
+  parent.add(blade);
+}
+
+function makeCloudMesh(seed: number): THREE.Group {
+  const g = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 1,
+    transparent: true,
+    opacity: 0.8,
+    emissive: 0xfff8f0,
+    emissiveIntensity: 0.12,
+  });
+  const parts = [
+    [0, 0, 0, 1.5],
+    [1.3, 0.1, 0.2, 1.15],
+    [-1.2, 0.05, -0.15, 1.05],
+    [0.35, 0.45, 0, 0.95],
+    [-0.4, 0.38, 0.2, 0.85],
+  ] as const;
+  for (const [px, py, pz, r] of parts) {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 8), mat);
+    m.position.set(px, py, pz);
+    m.scale.y = 0.52;
+    g.add(m);
+  }
+  g.scale.setScalar(1.25 + hash2(seed, 60) * 0.95);
+  return g;
+}
+
+// ─── Particles: Fireflies & Day Butterflies ─────────────
+
 function makeSparkleField(): THREE.Points {
-  const count = 40;
+  const count = 48;
   const positions = new Float32Array(count * 3);
   for (let i = 0; i < count; i++) {
-    const a = Math.random() * Math.PI * 2;
-    const r = 5 + Math.random() * 22;
+    const a = hash2(i, 81) * Math.PI * 2;
+    const r = 4.5 + hash2(i, 82) * 21.5;
     positions[i * 3] = Math.cos(a) * r;
-    positions[i * 3 + 1] = 1 + Math.random() * 3;
+    positions[i * 3 + 1] = 1.1 + hash2(i, 83) * 2.8;
     positions[i * 3 + 2] = Math.sin(a) * r;
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   const mat = new THREE.PointsMaterial({
-    color: 0xffe8a0,
-    size: 0.18,
+    color: 0xffe898,
+    size: 0.22,
     transparent: true,
-    opacity: 0.75,
+    opacity: 0.78,
+    blending: THREE.AdditiveBlending,
     depthWrite: false,
     sizeAttenuation: true,
   });
@@ -1550,6 +2128,52 @@ function makeSparkleField(): THREE.Points {
   return pts;
 }
 
+function makeButterflyField(): THREE.Points {
+  const count = 24;
+  const positions = new Float32Array(count * 3);
+  const origins = new Float32Array(count * 3);
+  const colors = new Float32Array(count * 3);
+  const palette = [
+    [1.0, 0.92, 0.45], // warm pollen gold
+    [1.0, 0.65, 0.85], // pastel pink butterfly
+    [0.65, 0.95, 0.95], // sky mint butterfly
+  ];
+  for (let i = 0; i < count; i++) {
+    const a = hash2(i, 84) * Math.PI * 2;
+    const r = 3.5 + hash2(i, 85) * 19;
+    const ox = Math.cos(a) * r;
+    const oy = 0.85 + hash2(i, 86) * 1.9;
+    const oz = Math.sin(a) * r;
+    origins[i * 3] = ox;
+    origins[i * 3 + 1] = oy;
+    origins[i * 3 + 2] = oz;
+    positions[i * 3] = ox;
+    positions[i * 3 + 1] = oy;
+    positions[i * 3 + 2] = oz;
+    const c = palette[i % palette.length]!;
+    colors[i * 3] = c[0]!;
+    colors[i * 3 + 1] = c[1]!;
+    colors[i * 3 + 2] = c[2]!;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  const mat = new THREE.PointsMaterial({
+    size: 0.18,
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.78,
+    depthWrite: false,
+    sizeAttenuation: true,
+  });
+  const pts = new THREE.Points(geo, mat);
+  pts.userData.butterflyField = true;
+  pts.userData.origins = origins;
+  return pts;
+}
+
+// ─── World Label Sprites ────────────────────────────────
+
 function makeWorldLabel(text: string, accent: number): THREE.Sprite {
   const c = document.createElement('canvas');
   c.width = 384;
@@ -1557,23 +2181,20 @@ function makeWorldLabel(text: string, accent: number): THREE.Sprite {
   const ctx = c.getContext('2d')!;
   ctx.clearRect(0, 0, 384, 96);
 
-  // soft shadow
-  ctx.fillStyle = 'rgba(40,20,60,0.25)';
+  ctx.fillStyle = 'rgba(40,20,60,0.22)';
   roundRect(ctx, 28, 22, 332, 58, 20);
   ctx.fill();
 
-  // pill
   const grad = ctx.createLinearGradient(0, 16, 0, 80);
-  grad.addColorStop(0, 'rgba(255,252,255,0.95)');
+  grad.addColorStop(0, 'rgba(255,252,255,0.96)');
   grad.addColorStop(1, 'rgba(255,240,248,0.92)');
   ctx.fillStyle = grad;
   roundRect(ctx, 24, 16, 336, 58, 20);
   ctx.fill();
 
-  // accent bar
   const col = '#' + accent.toString(16).padStart(6, '0');
   ctx.fillStyle = col;
-  roundRect(ctx, 24, 16, 10, 58, 4);
+  roundRect(ctx, 24, 16, 12, 58, 4);
   ctx.fill();
 
   ctx.fillStyle = '#3a2048';
@@ -1584,9 +2205,10 @@ function makeWorldLabel(text: string, accent: number): THREE.Sprite {
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.userData.shared = false;
   const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(4.0, 1.0, 1);
+  sprite.scale.set(3.8, 0.95, 1);
   return sprite;
 }
 
