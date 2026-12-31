@@ -30,6 +30,27 @@ export type SizeId = 'mini' | 'regular' | 'chonk';
 
 export type SoftnessId = 'squishy' | 'super' | 'ultra';
 
+export type WeatherId = 'sunny' | 'petals' | 'rainbow' | 'starfall';
+
+export type AccessoryId =
+  | 'none'
+  | 'sprout'
+  | 'bow'
+  | 'glasses'
+  | 'flower'
+  | 'scarf'
+  | 'wizard';
+
+export type CraftMixinId = 'none' | 'berry' | 'rainbow' | 'star' | 'cloud';
+
+export interface FarmerStyle {
+  hairColor: string;
+  overallColor: string;
+  blouseColor: string;
+  hatColor: string;
+  bowColor: string;
+}
+
 export type GraphicsQuality = 'high' | 'low';
 
 export type TouchControlsMode = 'auto' | 'on' | 'off';
@@ -62,6 +83,7 @@ export interface QuestStepDef {
 
 export interface PlayerSettings {
   soundEnabled: boolean;
+  musicEnabled?: boolean;
   soundVolume?: number;
   graphicsQuality: GraphicsQuality;
   showTouchControls?: TouchControlsMode;
@@ -88,6 +110,7 @@ export interface Squishy {
   x: number;
   z: number;
   favorite?: boolean;
+  accessory?: AccessoryId;
 }
 
 export interface MarketOrder {
@@ -140,6 +163,8 @@ export interface FarmState {
   lastOrderSkipDay?: number;
   dailyGoals?: DailyGoalState;
   albumMilestones?: number[];
+  weather?: WeatherId;
+  carriedSquishyId?: string | null;
 }
 
 export interface Account {
@@ -150,6 +175,8 @@ export interface Account {
   farm: FarmState;
   isGuest?: boolean;
   settings?: PlayerSettings;
+  farmerStyle?: FarmerStyle;
+  avatarSquishy?: { species: Species; color: ColorId; pattern: PatternId };
 }
 
 export interface AccountsDb {

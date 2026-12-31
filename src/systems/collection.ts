@@ -8,8 +8,9 @@ import {
   SPECIES_EMOJI,
   SPECIES_LABEL,
   SPECIES_LIST,
+  SPECIES_MASTERY_TIERS,
 } from '../data/catalog';
-import type { Account, SquishyTraits } from '../data/types';
+import type { Account, Species, SquishyTraits } from '../data/types';
 import { saveAccount } from './account';
 
 export function ensureCollection(account: Account): string[] {
@@ -113,6 +114,38 @@ export function formatStamp(key: string): {
     pattern: PATTERN_LABEL[pattern] ?? pat ?? '?',
     emoji: SPECIES_EMOJI[species] ?? '🥟',
   };
+}
+
+export function speciesMastery(
+  account: Account,
+  species: Species,
+): {
+  found: number;
+  total: number;
+  medalEmoji: string;
+  medalLabel: string;
+  nextTarget: number | null;
+} {
+  const col = ensureCollection(account);
+  const prefix = `${species}|`;
+  let found = 0;
+  for (const key of col) {
+    if (key.startsWith(prefix)) found++;
+  }
+  const total = COLOR_LIST.length * PATTERN_LIST.length;
+  let medalEmoji = '';
+  let medalLabel = '';
+  let nextTarget: number | null = SPECIES_MASTERY_TIERS[0].count;
+  for (const tier of SPECIES_MASTERY_TIERS) {
+    if (found >= tier.count) {
+      medalEmoji = tier.emoji;
+      medalLabel = tier.label;
+      nextTarget = null;
+    } else if (nextTarget === null || tier.count < nextTarget) {
+      nextTarget = tier.count;
+    }
+  }
+  return { found, total, medalEmoji, medalLabel, nextTarget };
 }
 
 export { collectionKey };

@@ -6,7 +6,14 @@ import {
   SOFTNESS_LIST,
   SPECIES_LIST,
 } from '../data/catalog';
-import type { ColorId, PatternId, SoftnessId, Squishy, SquishyTraits } from '../data/types';
+import type {
+  ColorId,
+  CraftMixinId,
+  PatternId,
+  SoftnessId,
+  Squishy,
+  SquishyTraits,
+} from '../data/types';
 
 function pick<T>(arr: readonly T[]): T {
   return arr[Math.floor(Math.random() * arr.length)]!;
@@ -28,25 +35,40 @@ export function randomName(): string {
   return `${pick(NAME_PREFIXES)}${pick(NAME_SUFFIXES)}`;
 }
 
-export function randomTraits(workshopLevel: number): SquishyTraits {
+export function randomTraits(
+  workshopLevel: number,
+  mixin: CraftMixinId = 'none',
+): SquishyTraits {
   const lvl = Math.max(1, workshopLevel);
   const boost = (lvl - 1) * 0.035;
 
-  // Color: rainbow is rare and scales smoothly with workshop level
-  const rainbowChance = Math.min(0.16, 0.025 + boost * 0.85);
-  const color: ColorId = chance(rainbowChance) ? 'rainbow' : pick(COMMON_COLORS);
+  // Color: rainbow is rare and scales smoothly with workshop level + mix-in
+  const rainbowChance = Math.min(
+    0.34,
+    0.025 + boost * 0.85 + (mixin === 'rainbow' ? 0.14 : 0),
+  );
+  let color: ColorId;
+  if (chance(rainbowChance)) {
+    color = 'rainbow';
+  } else if (mixin === 'berry' && chance(0.62)) {
+    color = pick(['pink', 'peach', 'cream'] as const);
+  } else if (mixin === 'rainbow' && chance(0.55)) {
+    color = pick(['lavender', 'sky', 'mint', 'pink'] as const);
+  } else {
+    color = pick(COMMON_COLORS);
+  }
 
   // Pattern: single cumulative roll — solid common, spots/stripes uncommon,
-  // hearts/swirls rarer, sparkle rarest (climbing smoothly with workshopLevel).
-  const pSparkle = Math.min(0.16, 0.03 + boost * 0.9);
-  const pHeartsSwirls = Math.min(0.26, 0.1 + boost * 0.75);
-  const pSpotsStripes = 0.28;
+  // hearts/swirls rarer, sparkle rarest (climbing smoothly with workshopLevel + mix-in).
+  const pSparkle = Math.min(0.32, 0.03 + boost * 0.9 + (mixin === 'star' ? 0.16 : 0));
+  const pHeartsSwirls = Math.min(0.42, 0.1 + boost * 0.75 + (mixin === 'berry' ? 0.2 : 0));
+  const pSpotsStripes = 0.26;
   const patRoll = Math.random();
   let pattern: PatternId;
   if (patRoll < pSparkle) {
     pattern = 'sparkle';
   } else if (patRoll < pSparkle + pHeartsSwirls) {
-    pattern = pick(RARE_PATTERNS);
+    pattern = mixin === 'berry' && chance(0.7) ? 'hearts' : pick(RARE_PATTERNS);
   } else if (patRoll < pSparkle + pHeartsSwirls + pSpotsStripes) {
     pattern = pick(COMMON_PATTERNS);
   } else {
@@ -54,8 +76,8 @@ export function randomTraits(workshopLevel: number): SquishyTraits {
   }
 
   // Softness: single cumulative roll
-  const pUltra = Math.min(0.24, 0.04 + boost * 1.1);
-  const pSuper = Math.min(0.45, 0.22 + boost * 1.0);
+  const pUltra = Math.min(0.38, 0.04 + boost * 1.1 + (mixin === 'cloud' ? 0.16 : 0));
+  const pSuper = Math.min(0.5, 0.22 + boost * 1.0 + (mixin === 'cloud' ? 0.12 : 0));
   const softRoll = Math.random();
   let softness: SoftnessId = 'squishy';
   if (softRoll < pUltra) {
@@ -64,11 +86,16 @@ export function randomTraits(workshopLevel: number): SquishyTraits {
     softness = 'super';
   }
 
+  const species =
+    mixin === 'star' && chance(0.36) ? 'star' : pick(SPECIES_LIST);
+  const size =
+    mixin === 'cloud' && chance(0.55) ? 'chonk' : pick(SIZE_LIST);
+
   return {
-    species: pick(SPECIES_LIST),
+    species,
     color,
     pattern,
-    size: pick(SIZE_LIST),
+    size,
     softness,
   };
 }

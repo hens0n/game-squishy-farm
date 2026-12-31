@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { COLOR_HEX } from '../data/catalog';
-import type { ColorId, PatternId, Species } from '../data/types';
+import type { AccessoryId, ColorId, PatternId, Species } from '../data/types';
 
 export type SquishyMood = 'normal' | 'happy' | 'blink' | 'sleepy' | 'sad';
 
@@ -1480,12 +1480,136 @@ export function getSpeciesArtDataUrl(species: Species): string {
   return speciesDataUrlCache.get(species) ?? '';
 }
 
+function drawAccessory2D(
+  ctx: CanvasRenderingContext2D,
+  accessory: AccessoryId,
+  size: number,
+): void {
+  if (accessory === 'none') return;
+  const cx = size * 0.5;
+  const cy = size * 0.57;
+  const rx = size * 0.33;
+  const ry = size * 0.295;
+  const topY = cy - ry;
+
+  ctx.save();
+  if (accessory === 'sprout') {
+    ctx.strokeStyle = '#48a84e';
+    ctx.lineWidth = 8;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx, topY + 6);
+    ctx.quadraticCurveTo(cx + 4, topY - 28, cx, topY - 46);
+    ctx.stroke();
+
+    ctx.fillStyle = '#6fe06e';
+    ctx.strokeStyle = '#367e3e';
+    ctx.lineWidth = 4;
+    for (const side of [-1, 1]) {
+      ctx.save();
+      ctx.translate(cx + side * 24, topY - 42);
+      ctx.rotate(side * 0.45);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 22, 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  } else if (accessory === 'bow') {
+    const bx = cx + 44;
+    const by = topY + 12;
+    ctx.translate(bx, by);
+    ctx.rotate(0.28);
+    ctx.fillStyle = '#ff6eb4';
+    ctx.strokeStyle = '#9c2c66';
+    ctx.lineWidth = 4.5;
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.ellipse(side * 24, 0, 22, 15, side * -0.15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#ff98cc';
+    ctx.beginPath();
+    ctx.arc(0, 0, 11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  } else if (accessory === 'glasses') {
+    const gy = cy - 4;
+    ctx.strokeStyle = '#3a2248';
+    ctx.lineWidth = 6;
+    ctx.fillStyle = 'rgba(255, 220, 100, 0.42)';
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.arc(cx + side * 44, gy, 24, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(cx - 20, gy);
+    ctx.lineTo(cx + 20, gy);
+    ctx.stroke();
+  } else if (accessory === 'flower') {
+    const cols = ['#ff8ec8', '#ffe866', '#92f0d0', '#84d0ff', '#d0a8ff'];
+    for (let i = 0; i < 5; i++) {
+      const fx = cx + (i - 2) * 32;
+      const fy = topY + 14 + Math.abs(i - 2) * 6;
+      ctx.fillStyle = cols[i]!;
+      ctx.strokeStyle = 'rgba(90,40,80,0.35)';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.arc(fx, fy, 16, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#fff394';
+      ctx.beginPath();
+      ctx.arc(fx, fy, 6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (accessory === 'scarf') {
+    const sy = cy + ry * 0.62;
+    ctx.fillStyle = '#ff6d8c';
+    ctx.strokeStyle = '#9e2a4a';
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    ctx.ellipse(cx, sy, rx * 0.88, 22, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // Tail hanging down right
+    ctx.beginPath();
+    ctx.roundRect(cx + 36, sy - 4, 28, 56, 10);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#ffe87a';
+    ctx.fillRect(cx + 39, sy + 28, 22, 9);
+  } else if (accessory === 'wizard') {
+    const wy = topY + 8;
+    ctx.fillStyle = '#6c4ce0';
+    ctx.strokeStyle = '#361f7a';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.ellipse(cx, wy, 76, 18, -0.05, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(cx - 46, wy - 4);
+    ctx.quadraticCurveTo(cx - 10, wy - 115, cx + 18, wy - 108);
+    ctx.quadraticCurveTo(cx + 28, wy - 56, cx + 46, wy - 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    drawFourPointSparkle(ctx, cx - 2, wy - 42, 16, 6, '#ffe46b');
+  }
+  ctx.restore();
+}
+
 export function getColoredSquishyDataUrl(
   species: Species,
   color: ColorId,
   pattern: PatternId = 'solid',
+  accessory: AccessoryId = 'none',
 ): string {
-  const key = `${species}|${color}|${pattern}`;
+  const key = `${species}|${color}|${pattern}|${accessory}`;
   const hit = coloredDataUrlCache.get(key);
   if (hit) return hit;
 
@@ -1498,6 +1622,9 @@ export function getColoredSquishyDataUrl(
   ctx.save();
   ctx.scale(0.5, 0.5);
   drawSpecies2D(ctx, species, 512, color, pattern, 'normal');
+  if (accessory && accessory !== 'none') {
+    drawAccessory2D(ctx, accessory, 512);
+  }
   ctx.restore();
 
   const url = c.toDataURL('image/png');

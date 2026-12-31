@@ -1,11 +1,15 @@
 import type {
+  AccessoryId,
   ColorId,
+  CraftMixinId,
+  FarmerStyle,
   PatternId,
   QuestStepDef,
   SizeId,
   SoftnessId,
   Species,
   SquishyTraits,
+  WeatherId,
   ZoneDef,
 } from './types';
 
@@ -328,3 +332,100 @@ export const ALBUM_MILESTONES: readonly { count: number; coins: number; material
   { count: 25, coins: 60, materials: 12, label: 'Plush Explorer' },
   { count: 50, coins: 120, materials: 20, label: 'Bao Master' },
 ];
+
+export const WEATHER_LIST: readonly WeatherId[] = ['sunny', 'petals', 'rainbow', 'starfall'] as const;
+
+export const WEATHER_META: Record<WeatherId, { emoji: string; label: string }> = {
+  sunny: { emoji: '☀️', label: 'Sunny Breeze' },
+  petals: { emoji: '🌸', label: 'Blossom Breeze' },
+  rainbow: { emoji: '🌈', label: 'Rainbow Drizzle' },
+  starfall: { emoji: '🌠', label: 'Starry Skies' },
+};
+
+export interface AccessoryDef {
+  id: AccessoryId;
+  emoji: string;
+  label: string;
+  unlockStamps: number;
+}
+
+export const ACCESSORIES: readonly AccessoryDef[] = [
+  { id: 'none', emoji: '✨', label: 'None', unlockStamps: 0 },
+  { id: 'sprout', emoji: '🌱', label: 'Sprout', unlockStamps: 0 },
+  { id: 'bow', emoji: '🎀', label: 'Ribbon Bow', unlockStamps: 3 },
+  { id: 'glasses', emoji: '🕶️', label: 'Star Shades', unlockStamps: 5 },
+  { id: 'flower', emoji: '🌸', label: 'Flower Crown', unlockStamps: 10 },
+  { id: 'scarf', emoji: '🧣', label: 'Cozy Scarf', unlockStamps: 18 },
+  { id: 'wizard', emoji: '🧙', label: 'Magic Hat', unlockStamps: 25 },
+];
+
+export interface CraftMixinDef {
+  id: CraftMixinId;
+  emoji: string;
+  label: string;
+  hint: string;
+  extraMaterials: number;
+}
+
+export const CRAFT_MIXINS: readonly CraftMixinDef[] = [
+  { id: 'none', emoji: '🎲', label: 'Pure Surprise', hint: 'Classic farm mix', extraMaterials: 0 },
+  { id: 'berry', emoji: '🍓', label: 'Berry Jam', hint: 'More Pink/Peach & Hearts', extraMaterials: 1 },
+  { id: 'rainbow', emoji: '🌈', label: 'Rainbow Sugar', hint: 'Higher Rainbow & Pastel odds', extraMaterials: 2 },
+  { id: 'star', emoji: '⭐', label: 'Star Sprinkles', hint: 'More Star & Sparkle friends', extraMaterials: 2 },
+  { id: 'cloud', emoji: '☁️', label: 'Cloud Fluff', hint: 'More Chonk & Ultra-soft', extraMaterials: 1 },
+];
+
+export const DEFAULT_FARMER_STYLE: FarmerStyle = {
+  hairColor: '#c4783a',
+  overallColor: '#5cb86a',
+  blouseColor: '#ffb6d0',
+  hatColor: '#f0d890',
+  bowColor: '#ff6eb4',
+};
+
+export const FARMER_PALETTES = {
+  hair: [
+    { label: 'Chestnut', hex: '#c4783a' },
+    { label: 'Honey', hex: '#e6b85c' },
+    { label: 'Cocoa', hex: '#5c3828' },
+    { label: 'Berry', hex: '#d85c94' },
+    { label: 'Lavender', hex: '#9c7ce8' },
+    { label: 'Midnight', hex: '#2e2a42' },
+  ],
+  overall: [
+    { label: 'Clover', hex: '#5cb86a' },
+    { label: 'Denim', hex: '#5c8ed8' },
+    { label: 'Peach', hex: '#f2946e' },
+    { label: 'Lilac', hex: '#a884e8' },
+    { label: 'Berry', hex: '#e26a9c' },
+    { label: 'Butter', hex: '#ecc65c' },
+  ],
+  blouse: [
+    { label: 'Blossom', hex: '#ffb6d0' },
+    { label: 'Cream', hex: '#fff4e6' },
+    { label: 'Sky', hex: '#a2dcff' },
+    { label: 'Mint', hex: '#9cf0d0' },
+    { label: 'Lemon', hex: '#fff08c' },
+    { label: 'Lavender', hex: '#dcc4ff' },
+  ],
+  hat: [
+    { label: 'Straw', hex: '#f0d890' },
+    { label: 'Cream', hex: '#fff2e2' },
+    { label: 'Blush', hex: '#ffc4dc' },
+    { label: 'Mint', hex: '#b6f0d8' },
+    { label: 'Sky', hex: '#b8e0ff' },
+  ],
+  bow: [
+    { label: 'Pink', hex: '#ff6eb4' },
+    { label: 'Gold', hex: '#ffd24a' },
+    { label: 'Coral', hex: '#ff7e66' },
+    { label: 'Aqua', hex: '#4ecce0' },
+    { label: 'Violet', hex: '#a06cff' },
+  ],
+} as const;
+
+export const SPECIES_MASTERY_TIERS = [
+  { count: 3, emoji: '🥉', label: 'Bronze' },
+  { count: 8, emoji: '🥈', label: 'Silver' },
+  { count: 16, emoji: '🥇', label: 'Gold' },
+] as const;

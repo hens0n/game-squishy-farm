@@ -15,8 +15,6 @@ export const MODEL_URLS = {
   pfBreadOven: '/models/polyfork/clay-bread-oven-860b06.glb',
   pfOuthouse: '/models/polyfork/forest-outhouse-e968d1.glb',
   pfWaterTower: '/models/polyfork/brass-water-tower-b0c6d9.glb',
-  pfSilo: '/models/polyfork/rolled-plate-silo-42304a.glb',
-  pfDomeDwelling: '/models/polyfork/copper-dome-dwelling-dc8848.glb',
 
   pfOak: '/models/polyfork/oak-tree-50ee7c.glb',
   pfPine: '/models/polyfork/pine-tree-3ea075.glb',
@@ -78,9 +76,7 @@ export const MODEL_URLS = {
   pfBirdhouse: '/models/polyfork/birdhouse-post-66d6c1.glb',
   pfSandwichSign: '/models/polyfork/sandwich-board-sign-cb5e7c.glb',
   pfSignA: '/models/polyfork/signpost-8287c3.glb',
-  pfSignB: '/models/polyfork/signpost-ed3d77.glb',
   pfHotDogCart: '/models/polyfork/hot-dog-cart-115192.glb',
-  pfHandCart: '/models/polyfork/salvage-hand-cart-222304.glb',
 
   pfApple: '/models/polyfork/apple-b15012.glb',
   pfBanana: '/models/polyfork/banana-09c206.glb',
@@ -92,13 +88,8 @@ export const MODEL_URLS = {
   pfPie: '/models/polyfork/pie-c27178.glb',
   pfMuffin: '/models/polyfork/muffin-e3bd16.glb',
   pfCherries: '/models/polyfork/cherry-pair-71cfe9.glb',
-  pfEggplant: '/models/polyfork/eggplant-0a3892.glb',
-  pfAvocado: '/models/polyfork/avocado-85f504.glb',
-  pfPineapple: '/models/polyfork/pineapple-bb287a.glb',
   pfLayerCake: '/models/polyfork/layer-cake-45d142.glb',
   pfGingerbread: '/models/polyfork/gingerbread-man-4766ed.glb',
-  pfBagel: '/models/polyfork/bagel-d8a6bb.glb',
-  pfBaguette: '/models/polyfork/baguette-4eb3a2.glb',
 
   // ── Kenney Nature Kit (CC0) ───────────────────────────
   kTreeOak: '/models/kenney/tree_oak.glb',
@@ -163,27 +154,6 @@ export const MODEL_URLS = {
   kSign: '/models/kenney/sign.glb',
   kTent: '/models/kenney/tent_smallOpen.glb',
   kCampfire: '/models/kenney/campfire_stones.glb',
-  kHills: '/models/kenney/castle-ground-hills.glb',
-  kRocksSmall: '/models/kenney/castle-rocks-small.glb',
-
-  // Kenney Food Kit
-  foodApple: '/models/kenney/food-apple.glb',
-  foodBanana: '/models/kenney/food-banana.glb',
-  foodBread: '/models/kenney/food-bread.glb',
-  foodCabbage: '/models/kenney/food-cabbage.glb',
-  foodCarrot: '/models/kenney/food-carrot.glb',
-  foodCheese: '/models/kenney/food-cheese.glb',
-  foodCake: '/models/kenney/food-cake.glb',
-  foodBarrel: '/models/kenney/food-barrel.glb',
-  foodPumpkin: '/models/kenney/food-pumpkin.glb',
-  foodStrawberry: '/models/kenney/food-strawberry.glb',
-  foodTomato: '/models/kenney/food-tomato.glb',
-  foodBroccoli: '/models/kenney/food-broccoli.glb',
-  foodCorn: '/models/kenney/food-corn.glb',
-  foodLemon: '/models/kenney/food-lemon.glb',
-  foodWatermelon: '/models/kenney/food-watermelon.glb',
-  foodPie: '/models/kenney/food-pie.glb',
-  foodMuffin: '/models/kenney/food-muffin.glb',
 } as const;
 
 export type ModelKey = keyof typeof MODEL_URLS;
@@ -283,11 +253,15 @@ function loadGltf(key: ModelKey, url: string): Promise<ModelMeta | null> {
   });
 }
 
-/** High-concurrency sliding worker pool (no serial batch stalls). */
-export async function preloadModels(): Promise<void> {
+/** High-concurrency sliding worker pool with optional progress callback. */
+export async function preloadModels(
+  onProgress?: (loaded: number, total: number) => void,
+): Promise<void> {
   const entries = Object.entries(MODEL_URLS) as [ModelKey, string][];
+  const total = entries.length;
   const concurrency = 24;
   let nextIdx = 0;
+  let loaded = 0;
 
   async function worker(): Promise<void> {
     while (nextIdx < entries.length) {
@@ -295,6 +269,8 @@ export async function preloadModels(): Promise<void> {
       const [key, url] = entries[idx]!;
       const meta = await loadGltf(key, url);
       if (meta) cache.set(key, meta);
+      loaded++;
+      onProgress?.(loaded, total);
     }
   }
 
@@ -544,7 +520,6 @@ export const ROCK_KEYS: readonly ModelKey[] = [
   'kRockSmallC',
   'kRockTallA',
   'kRockTallB',
-  'kRocksSmall',
 ];
 
 export const PATH_KEYS: readonly ModelKey[] = [
@@ -578,27 +553,15 @@ export const MARKET_GOODS: readonly ModelKey[] = [
   'pfPie',
   'pfMuffin',
   'pfCherries',
-  'pfEggplant',
-  'pfAvocado',
-  'pfPineapple',
   'pfLayerCake',
   'pfGingerbread',
-  'pfBagel',
-  'pfBaguette',
-  'foodApple',
-  'foodBanana',
-  'foodBread',
-  'foodCake',
-  'foodCheese',
-  'foodPumpkin',
-  'foodStrawberry',
-  'foodTomato',
-  'foodPie',
-  'foodMuffin',
-  'foodWatermelon',
-  'foodCabbage',
-  'foodCarrot',
-  'foodBroccoli',
-  'foodCorn',
-  'foodLemon',
+];
+
+export const TREAT_MODELS: readonly ModelKey[] = [
+  'pfApple',
+  'pfCupcake',
+  'pfCarrot',
+  'pfCherries',
+  'pfMuffin',
+  'pfPie',
 ];

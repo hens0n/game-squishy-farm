@@ -174,19 +174,6 @@ export class Input {
     this.pointerLocked = document.pointerLockElement === this.canvas;
   };
 
-  private requestSafePointerLock(): void {
-    const req = this.canvas.requestPointerLock;
-    if (typeof req !== 'function') return;
-    try {
-      const maybePromise = req.call(this.canvas) as unknown as Promise<void> | undefined;
-      if (maybePromise && typeof maybePromise.catch === 'function') {
-        maybePromise.catch(() => {});
-      }
-    } catch {
-      // Pointer lock unavailable or rejected
-    }
-  }
-
   private onMouseDown = (e: MouseEvent) => {
     this.downX = e.clientX;
     this.downY = e.clientY;
@@ -203,9 +190,6 @@ export class Input {
       e.preventDefault();
     } else if (e.button === 0) {
       this.leftDown = true;
-      if (e.detail >= 2 && document.pointerLockElement !== this.canvas) {
-        this.requestSafePointerLock();
-      }
     }
   };
 

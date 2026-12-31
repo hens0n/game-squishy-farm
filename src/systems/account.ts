@@ -1,12 +1,18 @@
-import { BASE_SQUISHY_CAPACITY } from '../data/catalog';
+import { BASE_SQUISHY_CAPACITY, DEFAULT_FARMER_STYLE, WEATHER_LIST } from '../data/catalog';
 import type {
+  AccessoryId,
   Account,
   AccountsDb,
+  ColorId,
   DailyGoalState,
+  FarmerStyle,
   FarmState,
+  PatternId,
   PlayerSettings,
   QuestProgress,
+  Species,
   TouchControlsMode,
+  WeatherId,
 } from '../data/types';
 import { generateMarketOrder } from './orders';
 
@@ -75,11 +81,16 @@ function safeMeadowCoords(): { x: number; z: number } {
 export function defaultSettings(): PlayerSettings {
   return {
     soundEnabled: true,
+    musicEnabled: true,
     soundVolume: 0.85,
     graphicsQuality: 'high',
     showTouchControls: 'auto',
     showGuide: true,
   };
+}
+
+export function defaultFarmerStyle(): FarmerStyle {
+  return { ...DEFAULT_FARMER_STYLE };
 }
 
 function emptyFarm(): FarmState {
@@ -103,6 +114,8 @@ function emptyFarm(): FarmState {
     lastOrderSkipDay: 0,
     dailyGoals: emptyDailyGoals(1),
     albumMilestones: [],
+    weather: 'sunny',
+    carriedSquishyId: null,
   };
 }
 
@@ -163,6 +176,7 @@ function migrateFarm(raw: Partial<FarmState> | undefined): FarmState {
               generation: Math.max(1, Math.floor(numOr(s.generation, 1))),
               favorite: Boolean(s.favorite),
               happiness: Math.min(100, Math.max(0, numOr(s.happiness, 70))),
+              accessory: (s.accessory ?? 'none') as AccessoryId,
             };
           })
       : [],
@@ -194,6 +208,8 @@ function migrateFarm(raw: Partial<FarmState> | undefined): FarmState {
     albumMilestones: Array.isArray(raw.albumMilestones)
       ? raw.albumMilestones.filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
       : [],
+    weather: WEATHER_LIST.includes(raw.weather as WeatherId) ? (raw.weather as WeatherId) : 'sunny',
+    carriedSquishyId: typeof raw.carriedSquishyId === 'string' ? raw.carriedSquishyId : null,
   };
 
   // Infer early quests for legacy saves
@@ -221,10 +237,23 @@ function normalizeSettings(raw: Partial<PlayerSettings> | undefined): PlayerSett
       : 'auto';
   return {
     soundEnabled: raw.soundEnabled !== false,
+    musicEnabled: raw.musicEnabled !== false,
     soundVolume: Math.min(1, Math.max(0, vol)),
     graphicsQuality: raw.graphicsQuality === 'low' ? 'low' : 'high',
     showTouchControls: touch,
     showGuide: raw.showGuide !== false,
+  };
+}
+
+function normalizeFarmerStyle(raw: Partial<FarmerStyle> | undefined): FarmerStyle {
+  const base = defaultFarmerStyle();
+  if (!raw || typeof raw !== 'object') return base;
+  return {
+    hairColor: typeof raw.hairColor === 'string' ? raw.hairColor : base.hairColor,
+    overallColor: typeof raw.overallColor === 'string' ? raw.overallColor : base.overallColor,
+    blouseColor: typeof raw.blouseColor === 'string' ? raw.blouseColor : base.blouseColor,
+    hatColor: typeof raw.hatColor === 'string' ? raw.hatColor : base.hatColor,
+    bowColor: typeof raw.bowColor === 'string' ? raw.bowColor : base.bowColor,
   };
 }
 
@@ -237,6 +266,8 @@ function migrateAccount(raw: Account): Account {
     farm: migrateFarm(raw.farm),
     isGuest: Boolean(raw.isGuest),
     settings: normalizeSettings(raw.settings),
+    farmerStyle: normalizeFarmerStyle(raw.farmerStyle),
+    avatarSquishy: raw.avatarSquishy,
   };
 }
 
@@ -297,13 +328,25 @@ export function listUsernames(): string[] {
   return Object.keys(loadDb().accounts).sort();
 }
 
-export function listAccounts(): { username: string; displayName: string; isGuest: boolean }[] {
+export function listAccounts(): {
+  username: string;
+  displayName: string;
+  isGuest: boolean;
+  avatarSquishy?: { species: Species; color: ColorId; pattern: PatternId };
+}[] {
   const db = loadDb();
   return Object.values(db.accounts)
     .map((a) => ({
       username: a.username,
       displayName: a.displayName || a.username,
       isGuest: Boolean(a.isGuest),
+      avatarSquishy: a.avatarSquishy ?? (a.farm?.squishies?.[0]?.traits
+        ? {
+            species: a.farm.squishies[0].traits.species,
+            color: a.farm.squishies[0].traits.color,
+            pattern: a.farm.squishies[0].traits.pattern,
+          }
+        : undefined),
     }))
     .sort((a, b) => a.displayName.localeCompare(b.displayName));
 }
@@ -458,4 +501,60 @@ export function deleteAccount(username: string): void {
 export function updateSettings(account: Account, patch: Partial<PlayerSettings>): void {
   account.settings = normalizeSettings({ ...defaultSettings(), ...account.settings, ...patch });
   saveAccount(account);
+}
+
+export function updateFarmerStyle(account: Account, patch: Partial<FarmerStyle>): void {
+  account.farmerStyle = normalizeFarmerStyle({
+    ...defaultFarmerStyle(),
+    ...account.farmerStyle,
+    ...patch,
+  });
+  saveAccount(account);
+}
+
+export function updateProfileAvatar(
+  account: Account,
+  avatar: { species: Species; color: ColorId; pattern: PatternId },
+): void {
+  account.avatarSquishy = { ...avatar };
+  saveAccount(account);
+}
+
+export function exportAccountJson(account: Account): string {
+  return JSON.stringify(
+    {
+      app: 'squishy-farm',
+      version: 1,
+      exportedAt: Date.now(),
+      account,
+    },
+    null,
+    2,
+  );
+}
+
+export function importAccountJson(
+  rawText: string,
+  targetUsername?: string,
+): { ok: true; account: Account } | { ok: false; error: string } {
+  try {
+    const parsed = JSON.parse(rawText) as { app?: string; account?: Account } | Account;
+    const rawAcc =
+      parsed && typeof parsed === 'object' && 'account' in parsed && parsed.account
+        ? parsed.account
+        : (parsed as Account);
+    if (!rawAcc || typeof rawAcc !== 'object' || !rawAcc.farm || typeof rawAcc.farm !== 'object') {
+      return { ok: false, error: 'That file does not look like a Squishy Farm save.' };
+    }
+    const migrated = migrateAccount({
+      ...rawAcc,
+      username: targetUsername || rawAcc.username || 'restored_farm',
+    });
+    const db = loadDb();
+    db.accounts[migrated.username] = migrated;
+    saveDb(db);
+    return { ok: true, account: migrated };
+  } catch {
+    return { ok: false, error: 'Could not read that save file.' };
+  }
 }

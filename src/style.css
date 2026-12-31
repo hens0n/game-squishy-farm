@@ -538,7 +538,6 @@ button,
   display: block;
   width: 100%;
   height: 100%;
-  filter: contrast(1.04) saturate(1.1) brightness(1.02);
 }
 
 /* Soft cinematic vignette over the 3D scene */
@@ -1988,4 +1987,495 @@ button.squish-card:hover:not(:disabled) .squish-avatar img {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* ─── Boot progress & profile avatars ──────────────── */
+
+.boot-progress {
+  margin: 14px auto 0;
+  width: min(260px, 85%);
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(200, 160, 255, 0.22);
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.85);
+}
+
+.boot-progress-fill {
+  height: 100%;
+  width: 8%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ff7eb3, #c8a0ff, #7ef0c8);
+  transition: width 0.2s ease;
+}
+
+.profile-avatar {
+  width: 26px;
+  height: 26px;
+  object-fit: contain;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.78);
+  padding: 2px;
+}
+
+/* ─── Streamlined HUD utilities & Play bar ─────────── */
+
+.pill-btn {
+  pointer-events: auto;
+  cursor: pointer;
+  transition: transform 0.14s, filter 0.14s;
+}
+
+.pill-btn:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.04);
+}
+
+.hud-util-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  pointer-events: auto;
+  background: var(--glass);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-radius: 999px;
+  padding: 4px 6px;
+  border: 1.5px solid var(--glass-border);
+  box-shadow: var(--shadow-soft);
+}
+
+.util-btn {
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.72);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  font-size: 0.96rem;
+  transition: transform 0.12s, background 0.12s;
+}
+
+.util-btn:hover {
+  transform: scale(1.08);
+  background: #fff;
+}
+
+.util-btn.danger:hover {
+  background: #ffe0ea;
+}
+
+.hud-left-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+  pointer-events: none;
+}
+
+.compass-btn {
+  pointer-events: auto;
+  border: 0;
+  background: transparent;
+  padding: 3px 6px;
+  border-radius: 10px;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  width: 100%;
+  transition: background 0.12s, transform 0.12s;
+}
+
+.compass-btn:hover {
+  background: rgba(255, 126, 179, 0.16);
+  transform: translateX(2px);
+}
+
+.hud-play-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+.play-pill {
+  border: 1.5px solid var(--glass-border);
+  background: var(--glass);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-radius: 999px;
+  padding: 7px 12px;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 0.8rem;
+  color: var(--ink);
+  cursor: pointer;
+  box-shadow: var(--shadow-soft);
+  text-align: left;
+  white-space: nowrap;
+  transition: transform 0.14s, background 0.14s;
+}
+
+.play-pill:hover {
+  transform: translateY(-1px);
+  background: rgba(255, 255, 255, 0.96);
+}
+
+.play-pill.active {
+  background: linear-gradient(135deg, #ffe6f2, #f0e4ff);
+  border-color: var(--pink);
+  color: var(--pink-deep);
+}
+
+/* ─── Floating world popups & Photo Mode ───────────── */
+
+.float-popups {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9;
+  overflow: hidden;
+}
+
+.float-pop {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 1.05rem;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: rgba(255, 252, 254, 0.94);
+  color: var(--ink);
+  box-shadow: 0 6px 18px rgba(45, 16, 65, 0.2);
+  border: 1.5px solid rgba(255, 255, 255, 0.95);
+  animation: float-up 1.05s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  white-space: nowrap;
+}
+
+.float-pop.fluff {
+  background: linear-gradient(135deg, #e2fff4, #ffffff);
+  color: #166a4e;
+}
+
+.float-pop.coin {
+  background: linear-gradient(135deg, #fff5c4, #ffe394);
+  color: #7c4d00;
+}
+
+.float-pop.heart {
+  background: linear-gradient(135deg, #ffe4f0, #fff);
+  color: #d63676;
+}
+
+@keyframes float-up {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -20%) scale(0.75);
+  }
+  20% {
+    opacity: 1;
+    transform: translate(-50%, -60%) scale(1.08);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -175%) scale(0.96);
+  }
+}
+
+.camera-flash {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  background: rgba(255, 255, 255, 0.85);
+  pointer-events: none;
+}
+
+.game-shell.photo-mode .hud-overlay,
+.game-shell.photo-mode .hud-tips,
+.game-shell.photo-mode .touch-controls {
+  display: none !important;
+}
+
+.photo-bar {
+  position: absolute;
+  bottom: max(22px, env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 999px;
+  background: rgba(30, 16, 45, 0.42);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1.5px solid rgba(255, 255, 255, 0.3);
+  box-shadow: 0 12px 32px rgba(20, 8, 40, 0.32);
+}
+
+/* ─── Magic Mix-Ins & Tap-to-Hatch ─────────────────── */
+
+.mixin-section {
+  margin-bottom: 12px;
+}
+
+.mixin-heading {
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 0.92rem;
+  margin-bottom: 8px;
+  color: var(--ink);
+}
+
+.mixin-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(122px, 1fr));
+  gap: 8px;
+}
+
+.mixin-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 3px;
+  padding: 10px 8px;
+  border-radius: 16px;
+  border: 2px solid #ecd4ea;
+  background: #fff;
+  cursor: pointer;
+  color: var(--ink);
+  transition: transform 0.14s, border-color 0.14s, box-shadow 0.14s;
+}
+
+.mixin-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--pink);
+}
+
+.mixin-card.active {
+  border-color: var(--pink-deep);
+  background: linear-gradient(160deg, #fff4fa, #f6efff);
+  box-shadow: 0 0 0 3px rgba(255, 110, 180, 0.32);
+}
+
+.mixin-emoji {
+  font-size: 1.5rem;
+}
+
+.mixin-hint {
+  font-size: 0.7rem;
+  color: var(--ink-soft);
+  font-weight: 700;
+}
+
+.mixin-cost {
+  font-size: 0.72rem;
+  font-weight: 800;
+  font-family: var(--font-display);
+  color: var(--pink-deep);
+  margin-top: 2px;
+}
+
+.hatch-stage {
+  display: grid;
+  place-items: center;
+  padding: 16px 0 8px;
+}
+
+.hatch-orb {
+  position: relative;
+  width: 170px;
+  height: 170px;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, 0.95);
+  background: radial-gradient(circle at 35% 30%, #ffffff 0%, #ffe6f4 58%, #e4d4ff 100%);
+  box-shadow:
+    0 16px 34px rgba(150, 70, 160, 0.25),
+    0 0 0 8px rgba(255, 180, 220, 0.24);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: transform 0.14s;
+  animation: orb-wiggle 1.4s ease-in-out infinite;
+}
+
+.hatch-orb:hover {
+  transform: scale(1.06);
+}
+
+.hatch-orb:active {
+  transform: scale(0.92, 0.84);
+}
+
+.hatch-orb.tap-1 {
+  animation-duration: 0.85s;
+}
+
+.hatch-orb.tap-2 {
+  animation-duration: 0.45s;
+  box-shadow:
+    0 18px 40px rgba(232, 77, 138, 0.36),
+    0 0 0 12px rgba(255, 224, 102, 0.36);
+}
+
+.hatch-emoji {
+  font-size: 4.8rem;
+  line-height: 1;
+}
+
+.hatch-crack {
+  position: absolute;
+  font-size: 1.8rem;
+  animation: sparkle-pop 0.8s ease-in-out infinite;
+}
+
+.hatch-crack.c1 {
+  top: 12px;
+  right: 16px;
+}
+
+.hatch-crack.c2 {
+  bottom: 14px;
+  left: 16px;
+}
+
+@keyframes orb-wiggle {
+  0%,
+  100% {
+    transform: rotate(-4deg) scale(1);
+  }
+  50% {
+    transform: rotate(4deg) scale(1.05, 0.96);
+  }
+}
+
+.hatch-dots {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  margin: 8px 0 6px;
+}
+
+.hatch-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: rgba(160, 120, 180, 0.25);
+  transition: transform 0.2s, background 0.2s;
+}
+
+.hatch-dot.filled {
+  background: linear-gradient(135deg, #ff7eb3, #ffe066);
+  transform: scale(1.2);
+}
+
+/* ─── Dress-up accessories & Farmer Wardrobe ───────── */
+
+.dress-preview {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: 18px;
+  background: linear-gradient(135deg, #fff4fa, #f4eeff);
+  margin-bottom: 12px;
+  border: 1.5px solid rgba(255, 180, 220, 0.35);
+}
+
+.dress-preview img {
+  width: 84px;
+  height: 84px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.acc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.acc-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 10px 8px;
+  border-radius: 16px;
+  border: 2px solid #ecd4ea;
+  background: #fff;
+  cursor: pointer;
+  color: var(--ink);
+  transition: transform 0.14s, border-color 0.14s;
+}
+
+.acc-card:hover:not(:disabled) {
+  transform: translateY(-2px);
+  border-color: var(--pink);
+}
+
+.acc-card.active {
+  border-color: var(--pink-deep);
+  background: linear-gradient(160deg, #fff4fa, #f4ebff);
+  box-shadow: 0 0 0 3px rgba(255, 110, 180, 0.3);
+}
+
+.acc-card.locked {
+  opacity: 0.6;
+  cursor: not-allowed;
+  border-style: dashed;
+}
+
+.acc-emoji {
+  font-size: 1.6rem;
+}
+
+.wardrobe-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: linear-gradient(135deg, #fff5fa, #f8f0ff);
+  padding: 12px 14px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 180, 210, 0.28);
+}
+
+.swatch-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.swatch-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(255, 255, 255, 0.95);
+  box-shadow: 0 3px 10px rgba(60, 20, 80, 0.18);
+  cursor: pointer;
+  transition: transform 0.14s, box-shadow 0.14s;
+}
+
+.swatch-btn:hover {
+  transform: scale(1.12);
+}
+
+.swatch-btn.active {
+  transform: scale(1.16);
+  box-shadow:
+    0 0 0 3px var(--pink-deep),
+    0 4px 12px rgba(232, 77, 138, 0.35);
+}
+
+.breed-cheer-wrap {
+  margin-top: 6px;
 }

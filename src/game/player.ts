@@ -1,5 +1,7 @@
 import * as THREE from 'three';
-import type { WorldObstacle } from '../data/types';
+import { DEFAULT_FARMER_STYLE } from '../data/catalog';
+import type { FarmerStyle, WorldObstacle } from '../data/types';
+import { Sfx } from '../systems/sound';
 import type { Input } from './input';
 
 const DEFAULT_WORLD_RADIUS = 29;
@@ -72,10 +74,13 @@ export class Player {
 
   private scene: THREE.Scene;
   private bob = 0;
+  private lastStepSign = 1;
   private walkBlend = 0;
   private idleTime = 0;
   private patTimer = 0;
+  private waveTimer = 0;
   private lookTarget: THREE.Vector3 | null = null;
+  private walkTarget: THREE.Vector3 | null = null;
   private headYaw = 0;
 
   private leftLeg!: THREE.Object3D;
@@ -85,9 +90,16 @@ export class Player {
   private torso!: THREE.Object3D;
   private hips!: THREE.Object3D;
   private headPivot!: THREE.Group;
+  private hatAnchor!: THREE.Object3D;
   private leftBraid!: THREE.Object3D;
   private rightBraid!: THREE.Object3D;
   private skirt!: THREE.Object3D;
+  private overallMat!: THREE.MeshStandardMaterial;
+  private overallDarkMat!: THREE.MeshStandardMaterial;
+  private blouseMat!: THREE.MeshStandardMaterial;
+  private hatMat!: THREE.MeshStandardMaterial;
+  private bowMat!: THREE.MeshStandardMaterial;
+  private hairMat!: THREE.MeshStandardMaterial;
   private materials: THREE.Material[] = [];
   private geometries: THREE.BufferGeometry[] = [];
 
@@ -113,6 +125,38 @@ export class Player {
     this.patTimer = 0.55;
   }
 
+  /** Cheerful farm wave when whistling to call squishies! */
+  triggerWave(): void {
+    this.waveTimer = 0.9;
+  }
+
+  /** Set a tap-to-walk destination on the meadow. */
+  setWalkTarget(x: number, z: number): void {
+    if (!this.walkTarget) this.walkTarget = new THREE.Vector3();
+    this.walkTarget.set(x, 0, z);
+  }
+
+  clearWalkTarget(): void {
+    this.walkTarget = null;
+  }
+
+  /** Live wardrobe recolor! */
+  applyStyle(style?: FarmerStyle): void {
+    const s = style ?? DEFAULT_FARMER_STYLE;
+    this.hairMat.color.set(s.hairColor);
+    this.overallMat.color.set(s.overallColor);
+    this.overallDarkMat.color.set(s.overallColor).multiplyScalar(0.76);
+    this.blouseMat.color.set(s.blouseColor);
+    this.hatMat.color.set(s.hatColor);
+    this.bowMat.color.set(s.bowColor);
+  }
+
+  /** World position right atop the farmer's straw hat for carried squishies. */
+  getHatRideWorldPos(out: THREE.Vector3): THREE.Vector3 {
+    this.mesh.updateMatrixWorld(true);
+    return this.hatAnchor.getWorldPosition(out);
+  }
+
   update(
     dt: number,
     input: Input,
@@ -122,14 +166,32 @@ export class Player {
   ): void {
     this.idleTime += dt;
     const move = input.moveVector();
-    const moving = move.x !== 0 || move.z !== 0;
+    const manualMoving = move.x !== 0 || move.z !== 0;
+    let moving = manualMoving;
+    let wx = 0;
+    let wz = 0;
 
-    if (moving) {
+    if (manualMoving) {
+      this.walkTarget = null;
       const sin = Math.sin(cameraYaw);
       const cos = Math.cos(cameraYaw);
-      const wx = move.x * cos + move.z * sin;
-      const wz = -move.x * sin + move.z * cos;
+      wx = move.x * cos + move.z * sin;
+      wz = -move.x * sin + move.z * cos;
+    } else if (this.walkTarget) {
+      const dx = this.walkTarget.x - this.position.x;
+      const dz = this.walkTarget.z - this.position.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist < 0.45) {
+        this.walkTarget = null;
+      } else {
+        moving = true;
+        const slow = Math.min(1, dist / 1.4);
+        wx = (dx / dist) * slow;
+        wz = (dz / dist) * slow;
+      }
+    }
 
+    if (moving) {
       this.position.x += wx * SPEED * dt;
       this.position.z += wz * SPEED * dt;
 
@@ -159,9 +221,15 @@ export class Player {
 
     if (this.walkBlend > 0) {
       this.bob += dt * (11.5 + this.walkBlend * 1.5);
+      // Soft footstep tap on each zero-crossing of stride
+      const s = Math.sin(this.bob) >= 0 ? 1 : -1;
+      if (s !== this.lastStepSign && this.walkBlend > 0.35) {
+        this.lastStepSign = s;
+        Sfx.footstep();
+      }
     }
 
-    // Patting animation timer
+    // Patting & wave animation timers
     let patPhase = 0;
     let patBlend = 0;
     if (this.patTimer > 0) {
@@ -169,6 +237,14 @@ export class Player {
       const progress = 1 - this.patTimer / 0.55;
       patBlend = Math.sin(progress * Math.PI);
       patPhase = progress * Math.PI * 3;
+    }
+    let waveBlend = 0;
+    let wavePhase = 0;
+    if (this.waveTimer > 0) {
+      this.waveTimer = Math.max(0, this.waveTimer - dt);
+      const p = 1 - this.waveTimer / 0.9;
+      waveBlend = Math.sin(p * Math.PI);
+      wavePhase = p * Math.PI * 5;
     }
 
     const breath = Math.sin(this.idleTime * 2.1);
@@ -181,14 +257,24 @@ export class Player {
     this.leftLeg.rotation.z = 0.04;
     this.rightLeg.rotation.z = -0.04;
 
-    this.leftArm.rotation.x = -swing * 0.85;
-    this.leftArm.rotation.z = 0.22 + breath * 0.02;
+    this.leftArm.rotation.x = THREE.MathUtils.lerp(-swing * 0.85, -2.55, waveBlend);
+    this.leftArm.rotation.z = THREE.MathUtils.lerp(
+      0.22 + breath * 0.02,
+      0.55 + Math.sin(wavePhase) * 0.35,
+      waveBlend,
+    );
 
-    // Right arm waves forward smoothly during patting
+    // Right arm waves forward smoothly during patting or overhead when calling squishies
     const walkArmX = swing * 0.85;
     const patArmX = -1.15 + Math.sin(patPhase) * 0.35;
-    this.rightArm.rotation.x = THREE.MathUtils.lerp(walkArmX, patArmX, patBlend);
-    this.rightArm.rotation.z = THREE.MathUtils.lerp(-0.22 - breath * 0.02, -0.35, patBlend);
+    const armAfterPatX = THREE.MathUtils.lerp(walkArmX, patArmX, patBlend);
+    this.rightArm.rotation.x = THREE.MathUtils.lerp(armAfterPatX, -2.55, waveBlend);
+    const armAfterPatZ = THREE.MathUtils.lerp(-0.22 - breath * 0.02, -0.35, patBlend);
+    this.rightArm.rotation.z = THREE.MathUtils.lerp(
+      armAfterPatZ,
+      -0.55 - Math.sin(wavePhase) * 0.35,
+      waveBlend,
+    );
 
     // Hip bounce (ONLY hips bounce — ground shadow stays firmly at y = 0.02!)
     const hop = Math.abs(Math.sin(this.bob)) * 0.08 * this.walkBlend;
@@ -280,6 +366,12 @@ export class Player {
     const hatMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0xf0d890, roughness: 0.65 }));
     const bowMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0xff6eb4, roughness: 0.42 }));
     const hairMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0xc4783a, roughness: 0.62 }));
+    this.overallMat = overallMat;
+    this.overallDarkMat = overallDark;
+    this.blouseMat = blouseMat;
+    this.hatMat = hatMat;
+    this.bowMat = bowMat;
+    this.hairMat = hairMat;
     const sockMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0xfff0f6, roughness: 0.65 }));
     const flowerMat = this.trackMat(
       new THREE.MeshStandardMaterial({ color: 0xff8ec8, roughness: 0.45, emissive: 0xff8ec8, emissiveIntensity: 0.12 }),
@@ -550,6 +642,10 @@ export class Player {
     const bowKnot = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.038, 10, 8)), bowMat);
     bowKnot.position.set(0.26, 0.05, 0.14);
     hatGroup.add(bowKnot);
+
+    this.hatAnchor = new THREE.Object3D();
+    this.hatAnchor.position.set(0, 0.28, 0);
+    hatGroup.add(this.hatAnchor);
 
     // Arms
     this.leftArm = new THREE.Group();

@@ -30,12 +30,50 @@ async function boot() {
           background-clip: text;
           color: transparent;
         ">Squishy Farm</span></h1>
-        <p class="tagline">Growing the farm…</p>
+        <p class="tagline" id="boot-status">Planting flowers…</p>
+        <div class="boot-progress" aria-hidden="true">
+          <div class="boot-progress-fill" id="boot-fill"></div>
+        </div>
       </div>
     </div>`;
 
+  const fillEl = root.querySelector<HTMLElement>('#boot-fill');
+  const statusEl = root.querySelector<HTMLElement>('#boot-status');
+  const stages = [
+    'Planting wildflowers…',
+    'Fluffing squishies…',
+    'Warming the bakery oven…',
+    'Painting the pond…',
+    'Almost ready!',
+  ];
+  let modelsDone = 0;
+  let modelsTotal = 1;
+  let extrasDone = 0;
+  const updateBootProgress = () => {
+    const frac = Math.min(1, (modelsDone / Math.max(1, modelsTotal)) * 0.85 + (extrasDone / 2) * 0.15);
+    if (fillEl) fillEl.style.width = `${Math.round(frac * 100)}%`;
+    if (statusEl) {
+      const idx = Math.min(stages.length - 1, Math.floor(frac * stages.length));
+      statusEl.textContent = stages[idx]!;
+    }
+  };
+
   try {
-    await Promise.all([preloadGameArt(), preloadModels(), preloadEnvironment()]);
+    await Promise.all([
+      preloadGameArt().then(() => {
+        extrasDone++;
+        updateBootProgress();
+      }),
+      preloadModels((loaded, total) => {
+        modelsDone = loaded;
+        modelsTotal = total;
+        updateBootProgress();
+      }),
+      preloadEnvironment().then(() => {
+        extrasDone++;
+        updateBootProgress();
+      }),
+    ]);
     const app = new App(root);
     app.start();
   } catch (err) {

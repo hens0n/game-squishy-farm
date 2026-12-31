@@ -1,13 +1,18 @@
 import {
+  ACCESSORIES,
   ALBUM_MILESTONES,
   COLOR_LABEL,
   COLOR_LIST,
+  CRAFT_MIXINS,
+  DEFAULT_FARMER_STYLE,
+  FARMER_PALETTES,
   PATTERN_LABEL,
   PATTERN_LIST,
   QUEST_STEPS,
   SPECIES_EMOJI,
   SPECIES_LABEL,
   SPECIES_LIST,
+  WEATHER_META,
   breedCost,
   craftCost,
   rarityLabel,
@@ -15,7 +20,9 @@ import {
   sellValue,
 } from '../data/catalog';
 import type {
+  AccessoryId,
   Account,
+  CraftMixinId,
   DailyGoalKind,
   Species,
   Squishy,
@@ -25,29 +32,40 @@ import { getColoredSquishyDataUrl } from '../game/squishyArt';
 import { Game, type PromptInfo } from '../game/Game';
 import {
   createGuestProfile,
+  exportAccountJson,
   getAccount,
   getSessionUsername,
+  importAccountJson,
   listAccounts,
   loginAccount,
   logout,
   openProfile,
   registerAccount,
+  updateFarmerStyle,
+  updateProfileAvatar,
   updateSettings,
 } from '../systems/account';
 import {
   collectionStats,
   ensureCollection,
+  speciesMastery,
   syncCollectionFromFarm,
 } from '../systems/collection';
 import {
   breedSquishies,
   canBreed,
   canCraft,
+  collectMeadowFluff,
   craftSquishy,
+  equipAccessory,
+  feedTreatToSquishy,
   gatherMaterials,
+  isAccessoryUnlocked,
+  mixinExtraMaterials,
   petSquishy,
   renameSquishy,
   sellSquishy,
+  setCarriedSquishy,
   tickDay,
   toggleFavorite,
   upgradeCost,
@@ -73,8 +91,11 @@ import {
 import {
   Sfx,
   getSoundVolume,
+  setMusicEnabled,
   setSoundEnabled,
   setSoundVolume,
+  startAmbientMusic,
+  stopAmbientMusic,
 } from '../systems/sound';
 import { TouchControls } from './touchControls';
 
@@ -90,7 +111,10 @@ type Panel =
   | 'upgrades'
   | 'collection'
   | 'settings'
+  | 'wardrobe'
+  | 'dress'
   | 'rename'
+  | 'hatch'
   | 'reveal'
   | 'confirm-gift'
   | 'confirm-exit'
@@ -124,6 +148,7 @@ interface HudRefs {
   dotUpgrades: HTMLElement;
   dotMarket: HTMLElement;
   dotCollection: HTMLElement;
+  carryBtn: HTMLElement;
   arrows: Record<'workshop' | 'pasture' | 'breeding' | 'market', HTMLElement>;
 }
 
@@ -161,6 +186,11 @@ export class App {
   private marketConfirmId: string | null = null;
   private renameTarget: string | null = null;
   private renameReturnPanel: Panel = 'inventory';
+  private dressTarget: string | null = null;
+  private dressReturnPanel: Panel = 'inventory';
+  private selectedMixin: CraftMixinId = 'none';
+  private hatchTaps = 0;
+  private photoMode = false;
   private revealData: RevealData | null = null;
   private lastFocusBeforePanel: HTMLElement | null = null;
 
@@ -248,10 +278,12 @@ export class App {
                         <p>Jump back in:</p>
                         <div class="chip-row profile-row">
                           ${profiles
-                            .map(
-                              (p) =>
-                                `<button type="button" class="chip profile-chip" data-profile="${escapeHtml(p.username)}">${escapeHtml(p.displayName)}${p.isGuest ? '' : ' 🔒'}</button>`,
-                            )
+                            .map((p) => {
+                              const av = p.avatarSquishy
+                                ? `<img class="profile-avatar" src="${getColoredSquishyDataUrl(p.avatarSquishy.species, p.avatarSquishy.color, p.avatarSquishy.pattern)}" alt="" width="26" height="26" />`
+                                : '';
+                              return `<button type="button" class="chip profile-chip" data-profile="${escapeHtml(p.username)}">${av}<span>${escapeHtml(p.displayName)}${p.isGuest ? '' : ' 🔒'}</span></button>`;
+                            })
                             .join('')}
                         </div>
                       </div>`
@@ -373,22 +405,34 @@ export class App {
     syncCollectionFromFarm(this.account);
 
     const soundOn = this.account.settings?.soundEnabled !== false;
+    const musicOn = this.account.settings?.musicEnabled !== false;
     const vol = this.account.settings?.soundVolume ?? 0.85;
     setSoundVolume(vol);
     setSoundEnabled(soundOn);
+    setMusicEnabled(musicOn);
+    startAmbientMusic();
 
     const touchMode: TouchControlsMode = this.account.settings?.showTouchControls ?? 'auto';
     this.lastCoins = this.account.farm.coins;
     this.lastMaterials = this.account.farm.materials;
     this.lastQuestKey = '';
+    this.photoMode = false;
 
     this.root.innerHTML = `
       <div class="game-shell" data-touch-mode="${escapeHtml(touchMode)}">
         <canvas id="game-canvas"></canvas>
+        <div id="float-popups" class="float-popups" aria-hidden="true"></div>
+        <div id="camera-flash" class="camera-flash hidden" aria-hidden="true"></div>
         <div id="hud" class="hud-overlay"></div>
+        <div id="photo-bar" class="photo-bar hidden">
+          <button type="button" class="btn primary big" id="photo-snap">📸 Snap Postcard</button>
+          <button type="button" class="btn ghost" id="photo-zoom-in" aria-label="Zoom in">➕</button>
+          <button type="button" class="btn ghost" id="photo-zoom-out" aria-label="Zoom out">➖</button>
+          <button type="button" class="btn ghost" id="photo-exit">✕ Done</button>
+        </div>
         <div class="hud-tips hide-on-touch">
-          <kbd>WASD</kbd> move · right-drag look<br/>
-          Tap buildings · <kbd>F</kbd> interact · <kbd>P</kbd> pet
+          <kbd>WASD</kbd> or tap grass to walk · drag to look<br/>
+          <kbd>F</kbd> interact · <kbd>P</kbd> pet · <kbd>V</kbd> whistle · <kbd>T</kbd> treat
         </div>
         <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
         <div id="celebrate" class="celebrate hidden" role="status" aria-live="polite"></div>
@@ -407,21 +451,57 @@ export class App {
       () => this.onFrameHud(),
     );
     this.game.onDayWrapped = () => {
+      this.game?.setWeather(this.account?.farm.weather ?? 'sunny');
       this.updateHudValues();
       this.renderQuestCard();
-      this.toast(`☀️ Day ${this.account?.farm.day ?? 1}! Fresh pasture fluff awaits!`);
+      const wm = WEATHER_META[this.account?.farm.weather ?? 'sunny'];
+      this.toast(`${wm.emoji} Day ${this.account?.farm.day ?? 1} — ${wm.label}!`);
+    };
+    this.game.onFluffCollected = (x, z) => {
+      if (!this.account) return;
+      const res = collectMeadowFluff(this.account);
+      Sfx.fluffPop();
+      this.spawnFloatPopup(`+${res.amount} 🧵`, x, 0.9, z, 'fluff');
+      this.maybeQuestCelebrate('gather');
+      this.updateHudValues();
+      this.renderQuestCard();
+    };
+    this.game.onTreatEaten = (squishyId, x, z) => {
+      if (!this.account) return;
+      const sq = this.account.farm.squishies.find((s) => s.id === squishyId);
+      const res = feedTreatToSquishy(this.account, squishyId);
+      if (res.ok) {
+        Sfx.treatMunch();
+        if (sq) Sfx.speciesVoice(sq.traits.species);
+        this.spawnFloatPopup(`🍓 Yum! +${res.bonusCoin}🪙`, x, 1.1, z, 'coin');
+        this.toast(`${sq?.name ?? 'Your friend'} munched the treat! +${res.bonusCoin}🪙 💕`);
+        this.maybeQuestCelebrate('pet');
+        this.updateHudValues();
+        this.renderQuestCard();
+      }
     };
     this.game.setQuality(this.account.settings?.graphicsQuality ?? 'high');
     this.game.setTapCallback((result) => {
-      if (!this.account || this.panel) return;
-      if (result.kind === 'zone') {
+      if (!this.account || this.panel || this.photoMode) return;
+      if (result.kind === 'fluff') {
+        this.game?.popFluffPuff(result.id);
+      } else if (result.kind === 'ball') {
+        this.game?.kickBeachBall(this.game.player.position.x, this.game.player.position.z, 5.4);
+      } else if (result.kind === 'zone') {
         Sfx.ui();
         this.openZone(result.action);
       } else if (result.kind === 'squishy') {
         this.doPet(result.id);
+      } else if (result.kind === 'ground') {
+        this.game?.walkToPoint(result.x, result.z);
       }
     });
     this.game.start();
+
+    this.root.querySelector('#photo-snap')?.addEventListener('click', () => this.snapPostcard());
+    this.root.querySelector('#photo-zoom-in')?.addEventListener('click', () => this.game?.zoomCamera(-1.4));
+    this.root.querySelector('#photo-zoom-out')?.addEventListener('click', () => this.game?.zoomCamera(1.4));
+    this.root.querySelector('#photo-exit')?.addEventListener('click', () => this.setPhotoMode(false));
 
     const shell = this.root.querySelector('.game-shell') as HTMLElement;
     this.touch = new TouchControls(
@@ -478,7 +558,9 @@ export class App {
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
     if (e.code === 'Escape') {
-      if (this.panel) {
+      if (this.photoMode) {
+        this.setPhotoMode(false);
+      } else if (this.panel) {
         this.closePanel();
       } else if (document.pointerLockElement) {
         document.exitPointerLock();
@@ -486,7 +568,7 @@ export class App {
       return;
     }
 
-    if (this.panel) return;
+    if (this.panel || this.photoMode) return;
 
     if (e.code === 'KeyI' || e.code === 'KeyB') {
       this.openPanel('inventory');
@@ -508,6 +590,14 @@ export class App {
       this.openPanel('confirm-sleep');
       return;
     }
+    if (e.code === 'KeyV') {
+      this.doWhistle();
+      return;
+    }
+    if (e.code === 'KeyT') {
+      this.doTossTreat();
+      return;
+    }
     if (e.code === 'KeyF') {
       this.handleInteract();
       return;
@@ -521,10 +611,116 @@ export class App {
     if (!this.account || !this.game) return;
     tickDay(this.account);
     this.game.setTimeOfDay(this.account.farm.timeOfDay);
+    this.game.setWeather(this.account.farm.weather ?? 'sunny');
     Sfx.sleep();
-    this.toast(`☀️ Day ${this.account.farm.day} begins! Fresh fluff from the pasture!`);
+    const wm = WEATHER_META[this.account.farm.weather ?? 'sunny'];
+    this.toast(`${wm.emoji} Day ${this.account.farm.day} — ${wm.label}! Fresh pasture fluff!`);
     this.updateHudValues();
     this.renderQuestCard();
+  }
+
+  private doWhistle(): void {
+    if (!this.account || !this.game) return;
+    Sfx.whistle();
+    const count = this.game.whistleSquishies();
+    if (count > 0) {
+      this.toast(`🎵 Here they come! ${count} squishy friend${count === 1 ? '' : 's'} bouncing over!`);
+    } else {
+      this.toast('🎵 Craft a squishy friend first so they can bounce over!');
+    }
+  }
+
+  private doTossTreat(): void {
+    if (!this.account || !this.game) return;
+    Sfx.click();
+    this.game.tossTreat();
+    this.toast('🍓 Tossed a yummy treat! Watch your friends hop over!');
+  }
+
+  private doToggleCarry(specificId?: string): void {
+    if (!this.account || !this.game) return;
+    const current = this.account.farm.carriedSquishyId ?? null;
+    if (specificId) {
+      if (current === specificId) {
+        setCarriedSquishy(this.account, null);
+        Sfx.ui();
+        this.toast('Gently set your friend back on the grass! 🌿');
+      } else {
+        setCarriedSquishy(this.account, specificId);
+        const sq = this.account.farm.squishies.find((s) => s.id === specificId);
+        if (sq) Sfx.speciesVoice(sq.traits.species);
+        this.toast(`👒 ${sq?.name ?? 'Your friend'} hopped onto your hat!`);
+      }
+      this.updateHudValues();
+      return;
+    }
+    if (current) {
+      setCarriedSquishy(this.account, null);
+      Sfx.ui();
+      this.toast('Gently set your friend back on the grass! 🌿');
+      this.updateHudValues();
+      return;
+    }
+    const targetId = this.prompt.nearSquishyId ?? this.account.farm.squishies[0]?.id ?? null;
+    if (!targetId) {
+      this.toast('Craft a squishy friend first to carry them on your hat! 👒');
+      return;
+    }
+    setCarriedSquishy(this.account, targetId);
+    const sq = this.account.farm.squishies.find((s) => s.id === targetId);
+    if (sq) Sfx.speciesVoice(sq.traits.species);
+    this.toast(`👒 ${sq?.name ?? 'Your friend'} hopped onto your hat!`);
+    this.updateHudValues();
+  }
+
+  private setPhotoMode(on: boolean): void {
+    this.photoMode = on;
+    const shell = this.root.querySelector('.game-shell');
+    const photoBar = this.root.querySelector('#photo-bar');
+    shell?.classList.toggle('photo-mode', on);
+    photoBar?.classList.toggle('hidden', !on);
+    if (on) {
+      if (this.panel) this.closePanel();
+      Sfx.ui();
+      this.toast('📸 Drag to frame your shot, then tap Snap Postcard!');
+    }
+  }
+
+  private snapPostcard(): void {
+    if (!this.game || !this.account) return;
+    Sfx.shutter();
+    const flash = this.root.querySelector('#camera-flash');
+    if (flash) {
+      flash.classList.remove('hidden');
+      window.setTimeout(() => flash.classList.add('hidden'), 180);
+    }
+    const url = this.game.capturePostcardDataUrl(this.account.displayName, this.account.farm.day);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `squishy-farm-day${this.account.farm.day}.png`;
+    a.click();
+    this.toast('📸 Saved your Squishy Farm postcard!');
+  }
+
+  private spawnFloatPopup(
+    text: string,
+    wx: number,
+    wy: number,
+    wz: number,
+    kind: 'fluff' | 'coin' | 'heart' = 'heart',
+  ): void {
+    if (!this.game) return;
+    const host = this.root.querySelector('#float-popups');
+    if (!host) return;
+    const pos = this.game.projectToScreen(wx, wy, wz);
+    if (!pos.visible) return;
+    const el = document.createElement('div');
+    el.className = `float-pop ${kind}`;
+    el.textContent = text;
+    el.style.left = `${pos.x.toFixed(1)}px`;
+    el.style.top = `${pos.y.toFixed(1)}px`;
+    host.appendChild(el);
+    window.setTimeout(() => el.remove(), 1100);
   }
 
   private doPet(id: string): void {
@@ -533,9 +729,19 @@ export class App {
     if (res.ok) {
       const s = this.account.farm.squishies.find((x) => x.id === id);
       const name = s?.name ?? 'Your friend';
-      Sfx.pet();
-      this.game.spawnPetHearts(id);
+      if (s) Sfx.speciesVoice(s.traits.species);
+      else Sfx.pet();
       this.game.petSquishyVisual(id);
+      const pos = this.game.getSquishyWorldPos(id);
+      if (pos) {
+        this.spawnFloatPopup(
+          res.bonusMaterial ? '💕 +1 🧵' : '💕',
+          pos.x,
+          pos.y,
+          pos.z,
+          res.bonusMaterial ? 'fluff' : 'heart',
+        );
+      }
       if (res.bonusMaterial) {
         this.toast(`${name} loved that! +1 fluff ✨`);
       } else {
@@ -623,6 +829,7 @@ export class App {
     if (!hud) return;
     const f = this.account.farm;
 
+    const weather = WEATHER_META[f.weather ?? 'sunny'];
     hud.innerHTML = `
       <div class="hud-top">
         <div class="hud-resources">
@@ -631,16 +838,29 @@ export class App {
           <div class="stat-pill" title="Squishy friends">🥟 <strong id="val-count">${f.squishies.length}</strong>/${f.maxSquishies}</div>
         </div>
         <div class="hud-right">
-          <div class="stat-pill day" id="val-day" title="Farm day">☀️ Day ${f.day}</div>
-          <div class="stat-pill farmer">👩‍🌾 ${escapeHtml(this.account.displayName)}</div>
+          <div class="stat-pill day" id="val-day" title="${escapeHtml(weather.label)}">${weather.emoji} Day ${f.day}</div>
+          <button type="button" class="stat-pill farmer pill-btn" data-open="wardrobe" title="Customize your farmer outfit">👩‍🌾 ${escapeHtml(this.account.displayName)}</button>
+          <div class="hud-util-group" aria-label="Quick tools">
+            <button type="button" class="util-btn" id="btn-photo" title="Photo Mode" aria-label="Photo Mode">📸</button>
+            <button type="button" class="util-btn" data-open="settings" title="Settings" aria-label="Settings">⚙️</button>
+            <button type="button" class="util-btn" data-open="help" title="How to play" aria-label="How to play">❓</button>
+            <button type="button" class="util-btn danger" id="btn-logout" title="Leave the farm" aria-label="Exit">🚪</button>
+          </div>
         </div>
       </div>
       <div class="hud-mid">
-        <div class="hud-compass" aria-label="Farm directions">
-          ${COMPASS_ZONES.map(
-            (z) =>
-              `<div class="compass-row"><span class="compass-arrow" id="compass-${z.id}" aria-hidden="true">➤</span><span>${z.emoji} ${z.label}</span></div>`,
-          ).join('')}
+        <div class="hud-left-col">
+          <div class="hud-compass" aria-label="Farm directions — click to walk">
+            ${COMPASS_ZONES.map(
+              (z) =>
+                `<button type="button" class="compass-row compass-btn" data-walk-zone="${z.id}"><span class="compass-arrow" id="compass-${z.id}" aria-hidden="true">➤</span><span>${z.emoji} ${z.label}</span></button>`,
+            ).join('')}
+          </div>
+          <div class="hud-play-bar" aria-label="Play with squishies">
+            <button type="button" class="play-pill" id="btn-whistle" title="Call all squishies (V)">🎵 Call</button>
+            <button type="button" class="play-pill" id="btn-treat" title="Toss a yummy treat (T)">🍓 Treat</button>
+            <button type="button" class="play-pill" id="btn-carry" title="Carry a squishy on your hat">👒 Carry</button>
+          </div>
         </div>
         <div id="quest-card" class="quest-card hidden"></div>
       </div>
@@ -652,10 +872,7 @@ export class App {
           <button type="button" class="btn ghost dock-btn" data-open="collection">📖 Album<span class="notif-dot hidden" id="dot-collection" aria-label="Reward ready"></span></button>
           <button type="button" class="btn ghost dock-btn" data-open="upgrades">⭐ Upgrades<span class="notif-dot hidden" id="dot-upgrades" aria-label="Upgrade available"></span></button>
           <button type="button" class="btn ghost dock-btn" data-open="market">🎁 Stall<span class="notif-dot hidden" id="dot-market" aria-label="Order match ready"></span></button>
-          <button type="button" class="btn ghost dock-btn" data-open="settings" aria-label="Settings">⚙️</button>
-          <button type="button" class="btn ghost dock-btn" data-open="help" aria-label="How to play">❓</button>
           <button type="button" class="btn ghost dock-btn" id="btn-sleep" title="Sleep until morning">😴 Sleep</button>
-          <button type="button" class="btn ghost danger dock-btn" id="btn-logout" title="Leave the farm">Exit</button>
         </div>
       </div>
     `;
@@ -671,6 +888,7 @@ export class App {
       dotUpgrades: hud.querySelector('#dot-upgrades') as HTMLElement,
       dotMarket: hud.querySelector('#dot-market') as HTMLElement,
       dotCollection: hud.querySelector('#dot-collection') as HTMLElement,
+      carryBtn: hud.querySelector('#btn-carry') as HTMLElement,
       arrows: {
         workshop: hud.querySelector('#compass-workshop') as HTMLElement,
         pasture: hud.querySelector('#compass-pasture') as HTMLElement,
@@ -685,6 +903,21 @@ export class App {
         this.openPanel((btn as HTMLElement).dataset.open as Panel);
       });
     });
+    hud.querySelectorAll('[data-walk-zone]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = (btn as HTMLElement).dataset.walkZone;
+        const z = COMPASS_ZONES.find((c) => c.id === id);
+        if (z && this.game) {
+          Sfx.ui();
+          this.game.walkToPoint(z.x, z.z);
+          this.toast(`Walking to ${z.label}…`);
+        }
+      });
+    });
+    hud.querySelector('#btn-photo')?.addEventListener('click', () => this.setPhotoMode(true));
+    hud.querySelector('#btn-whistle')?.addEventListener('click', () => this.doWhistle());
+    hud.querySelector('#btn-treat')?.addEventListener('click', () => this.doTossTreat());
+    hud.querySelector('#btn-carry')?.addEventListener('click', () => this.doToggleCarry());
     hud.querySelector('#btn-sleep')?.addEventListener('click', () => {
       Sfx.click();
       this.openPanel('confirm-sleep');
@@ -732,8 +965,23 @@ export class App {
     }
 
     const tod = f.timeOfDay ?? 0.3;
-    const skyEmoji = tod < 0.2 || tod > 0.85 ? '🌙' : tod > 0.7 ? '🌅' : '☀️';
+    const weather = f.weather ?? 'sunny';
+    const skyEmoji =
+      tod < 0.2 || tod > 0.85
+        ? weather === 'starfall'
+          ? '🌠'
+          : '🌙'
+        : tod > 0.7
+          ? '🌅'
+          : WEATHER_META[weather].emoji;
     refs.day.textContent = `${skyEmoji} Day ${f.day}`;
+    refs.day.title = WEATHER_META[weather].label;
+
+    const carried = f.carriedSquishyId
+      ? f.squishies.find((s) => s.id === f.carriedSquishyId)
+      : null;
+    refs.carryBtn.textContent = carried ? `⬇️ Drop ${carried.name.slice(0, 8)}` : '👒 Carry';
+    refs.carryBtn.classList.toggle('active', Boolean(carried));
 
     // Dock notification dots
     const freeFirst = f.totalCrafted === 0 && f.squishies.length === 0;
@@ -948,6 +1196,7 @@ export class App {
     this.albumSpecies = 'all';
 
     this.game?.syncSquishyPositions();
+    stopAmbientMusic();
     this.touch?.dispose();
     this.touch = null;
     this.game?.dispose();
@@ -1018,7 +1267,10 @@ export class App {
     else if (this.panel === 'upgrades') root.innerHTML = this.htmlUpgrades();
     else if (this.panel === 'collection') root.innerHTML = this.htmlCollection();
     else if (this.panel === 'settings') root.innerHTML = this.htmlSettings();
+    else if (this.panel === 'wardrobe') root.innerHTML = this.htmlWardrobe();
+    else if (this.panel === 'dress') root.innerHTML = this.htmlDress();
     else if (this.panel === 'rename') root.innerHTML = this.htmlRename();
+    else if (this.panel === 'hatch') root.innerHTML = this.htmlHatch();
     else if (this.panel === 'reveal') root.innerHTML = this.htmlReveal();
     else if (this.panel === 'confirm-gift') root.innerHTML = this.htmlConfirmGift();
     else if (this.panel === 'confirm-exit') root.innerHTML = this.htmlConfirmExit();
@@ -1064,23 +1316,26 @@ export class App {
       }),
     );
 
-    // Workshop craft
+    // Workshop Magic Mix-In selection
+    root.querySelectorAll('[data-mixin]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.selectedMixin = (btn as HTMLElement).dataset.mixin as CraftMixinId;
+        Sfx.click();
+        this.renderPanel();
+      });
+    });
+
+    // Workshop craft -> tactile tap-to-squish stage -> Reveal!
     root.querySelector('#craft-btn')?.addEventListener('click', () => {
       if (!this.account) return;
-      const result = craftSquishy(this.account);
+      const result = craftSquishy(this.account, this.selectedMixin);
       if (!result.ok) {
         Sfx.error();
         this.toast(result.reason);
         return;
       }
-      Sfx.craft();
-      if (result.newStamp) Sfx.stamp();
+      Sfx.eggTap(0);
       this.game?.addSquishy(result.squishy);
-      this.game?.spawnCelebrate();
-      const rarity = rarityLabel(result.squishy.traits);
-      if (rarity === 'Legendary' || rarity === 'Rare') {
-        Sfx.celebrate();
-      }
       if (result.questStep === 'craft' || result.questStep === 'craftAgain') {
         this.maybeQuestCelebrate(result.questStep);
       }
@@ -1093,10 +1348,21 @@ export class App {
         milestones: result.milestones,
         returnPanel: 'workshop',
       };
-      this.panel = 'reveal';
+      this.hatchTaps = 0;
+      this.panel = 'hatch';
       this.updateHudValues();
       this.renderQuestCard();
       this.renderPanel();
+    });
+
+    // Breeding inline cheer-up pet button!
+    root.querySelectorAll('[data-breed-pet]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = (btn as HTMLElement).dataset.breedPet!;
+        this.doPet(id);
+        this.renderPanel(true);
+      });
     });
 
     // Breeding picks
@@ -1121,10 +1387,8 @@ export class App {
         this.toast(result.reason);
         return;
       }
-      Sfx.breed();
-      if (result.newStamp) Sfx.stamp();
+      Sfx.eggTap(0);
       this.game?.addSquishy(result.baby);
-      this.game?.spawnCelebrate();
       this.maybeQuestCelebrate('breed');
       this.breedSelect = [null, null];
       this.revealData = {
@@ -1135,10 +1399,32 @@ export class App {
         milestones: result.milestones,
         returnPanel: 'breeding',
       };
-      this.panel = 'reveal';
+      this.hatchTaps = 0;
+      this.panel = 'hatch';
       this.updateHudValues();
       this.renderQuestCard();
       this.renderPanel();
+    });
+
+    // Interactive Tap-to-Squish / Tap-to-Hatch mini-stage!
+    root.querySelector('#hatch-tap-btn')?.addEventListener('click', () => {
+      if (!this.revealData) return;
+      this.hatchTaps += 1;
+      if (this.hatchTaps < 3) {
+        Sfx.eggTap(this.hatchTaps);
+        this.renderPanel();
+      } else {
+        const sq = this.revealData.squishy;
+        if (this.revealData.kind === 'breed') Sfx.breed();
+        else Sfx.craft();
+        Sfx.speciesVoice(sq.traits.species);
+        if (this.revealData.newStamp) Sfx.stamp();
+        const rarity = rarityLabel(sq.traits);
+        if (rarity === 'Legendary' || rarity === 'Rare') Sfx.celebrate();
+        this.game?.spawnCelebrate();
+        this.panel = 'reveal';
+        this.renderPanel();
+      }
     });
 
     // Reveal modal actions
@@ -1146,6 +1432,14 @@ export class App {
       if (!this.revealData) return;
       this.doPet(this.revealData.squishy.id);
       this.renderPanel(true);
+    });
+    root.querySelector('#reveal-dress')?.addEventListener('click', () => {
+      if (!this.revealData) return;
+      this.dressTarget = this.revealData.squishy.id;
+      this.dressReturnPanel = 'reveal';
+      this.panel = 'dress';
+      Sfx.click();
+      this.renderPanel();
     });
     root.querySelector('#reveal-rename')?.addEventListener('click', () => {
       if (!this.revealData) return;
@@ -1255,10 +1549,76 @@ export class App {
           return;
         }
         Sfx.upgrade();
+        this.game?.syncUpgrades();
         this.game?.spawnCelebrate();
-        this.toast('Upgrade complete! ✨');
+        this.toast('Upgrade complete! Look around your farm! ✨');
         this.updateHudValues();
         this.renderPanel();
+      });
+    });
+
+    // Bag Dress-Up, Hat Carry, and Profile Avatar actions
+    root.querySelectorAll('[data-dress]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.dressTarget = (btn as HTMLElement).dataset.dress!;
+        this.dressReturnPanel = 'inventory';
+        this.panel = 'dress';
+        Sfx.click();
+        this.renderPanel();
+      });
+    });
+
+    root.querySelectorAll('[data-equip-acc]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!this.account || !this.dressTarget) return;
+        const acc = (btn as HTMLElement).dataset.equipAcc as AccessoryId;
+        const res = equipAccessory(this.account, this.dressTarget, acc);
+        if (!res.ok) {
+          Sfx.error();
+          this.toast(res.reason);
+          return;
+        }
+        this.game?.updateSquishyAccessory(this.dressTarget, acc);
+        Sfx.stamp();
+        this.renderPanel();
+      });
+    });
+
+    root.querySelectorAll('[data-carry-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = (btn as HTMLElement).dataset.carryId!;
+        this.doToggleCarry(id);
+        this.renderPanel(true);
+      });
+    });
+
+    root.querySelectorAll('[data-set-avatar]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!this.account) return;
+        const id = (btn as HTMLElement).dataset.setAvatar!;
+        const sq = this.account.farm.squishies.find((s) => s.id === id);
+        if (!sq) return;
+        updateProfileAvatar(this.account, {
+          species: sq.traits.species,
+          color: sq.traits.color,
+          pattern: sq.traits.pattern,
+        });
+        Sfx.stamp();
+        this.toast(`🖼️ ${sq.name} is now your profile badge!`);
+      });
+    });
+
+    // Farmer Wardrobe live recoloring
+    root.querySelectorAll('[data-wardrobe-key]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!this.account) return;
+        const el = btn as HTMLElement;
+        const key = el.dataset.wardrobeKey as keyof typeof DEFAULT_FARMER_STYLE;
+        const val = el.dataset.wardrobeVal!;
+        updateFarmerStyle(this.account, { [key]: val });
+        this.game?.applyFarmerStyle(this.account.farmerStyle);
+        Sfx.click();
+        this.renderPanel(true);
       });
     });
 
@@ -1338,6 +1698,54 @@ export class App {
       this.renderPanel();
     });
 
+    root.querySelector('#toggle-music')?.addEventListener('click', () => {
+      if (!this.account) return;
+      const on = !(this.account.settings?.musicEnabled !== false);
+      updateSettings(this.account, { musicEnabled: on });
+      setMusicEnabled(on);
+      if (on) startAmbientMusic();
+      Sfx.click();
+      this.renderPanel();
+    });
+
+    root.querySelector('#btn-export-save')?.addEventListener('click', () => {
+      if (!this.account) return;
+      this.game?.syncSquishyPositions();
+      const json = exportAccountJson(this.account);
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `squishy-farm-${this.account.username}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      Sfx.stamp();
+      this.toast('💾 Save backup downloaded!');
+    });
+
+    root.querySelector('#import-save-input')?.addEventListener('change', async (e) => {
+      if (!this.account) return;
+      const file = (e.target as HTMLInputElement).files?.[0];
+      if (!file) return;
+      const text = await file.text();
+      const res = importAccountJson(text, this.account.username);
+      if (!res.ok) {
+        Sfx.error();
+        this.toast(res.error);
+        return;
+      }
+      this.account = res.account;
+      this.game?.setAccount(this.account, true);
+      this.game?.syncUpgrades();
+      this.game?.setWeather(this.account.farm.weather ?? 'sunny');
+      this.game?.applyFarmerStyle(this.account.farmerStyle);
+      Sfx.celebrate();
+      this.toast('📂 Farm save restored!');
+      this.updateHudValues();
+      this.renderQuestCard();
+      this.closePanel();
+    });
+
     root.querySelector('#sound-volume')?.addEventListener('input', (e) => {
       if (!this.account) return;
       const v = Number((e.target as HTMLInputElement).value) / 100;
@@ -1395,26 +1803,46 @@ export class App {
     const f = this.account!.farm;
     const cost = craftCost(f.workshopLevel);
     const freeFirst = f.totalCrafted === 0 && f.squishies.length === 0;
-    const check = freeFirst ? ({ ok: true } as const) : canCraft(f);
+    const mixin = freeFirst ? 'none' : this.selectedMixin;
+    const totalMats = cost.materials + mixinExtraMaterials(mixin);
+    const check = freeFirst ? ({ ok: true } as const) : canCraft(f, mixin);
     return `
       <div class="modal-backdrop">
-        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="workshop-title">
+        <div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="workshop-title">
           <header>
             <h2 id="workshop-title">🛠️ Workshop <span class="badge">Lv ${f.workshopLevel}</span></h2>
             <button type="button" class="icon-btn" data-close aria-label="Close">×</button>
           </header>
-          <p class="modal-lead">Mix soft stuffing and magical fluff to craft a brand-new squishy friend!</p>
+          <p class="modal-lead">Mix soft stuffing and a magic mix-in to shape a brand-new squishy friend!</p>
           <div class="cost-row">
-            <span>${freeFirst ? '🎁 First squishy is FREE!' : `Cost: 🪙 ${cost.coins} · 🧵 ${cost.materials}`}</span>
+            <span>${freeFirst ? '🎁 First squishy is FREE!' : `Cost: 🪙 ${cost.coins} · 🧵 ${totalMats}`}</span>
             <span>You have: 🪙 ${f.coins} · 🧵 ${f.materials}</span>
           </div>
+          ${
+            freeFirst
+              ? ''
+              : `<div class="mixin-section">
+                  <div class="mixin-heading">✨ Pick a Magic Mix-In</div>
+                  <div class="mixin-grid" role="group" aria-label="Crafting mix-ins">
+                    ${CRAFT_MIXINS.map(
+                      (m) => `
+                        <button type="button" class="mixin-card ${mixin === m.id ? 'active' : ''}" data-mixin="${m.id}" aria-pressed="${mixin === m.id}">
+                          <span class="mixin-emoji">${m.emoji}</span>
+                          <strong>${escapeHtml(m.label)}</strong>
+                          <span class="mixin-hint">${escapeHtml(m.hint)}</span>
+                          <span class="mixin-cost">${m.extraMaterials ? `+${m.extraMaterials} 🧵` : 'Free'}</span>
+                        </button>`,
+                    ).join('')}
+                  </div>
+                </div>`
+          }
           <div class="feature-box">
             <p>Higher workshop level = better chance of <strong>rainbow</strong>, <strong>sparkle</strong>, <strong>hearts</strong>, and <strong>ultra-soft</strong> squishies!</p>
           </div>
           ${!check.ok ? `<p class="inline-reason">⚠️ ${escapeHtml(check.reason)}</p>` : ''}
           <div class="modal-actions">
             <button type="button" class="btn primary big" id="craft-btn" ${check.ok ? '' : 'disabled'}>
-              ${freeFirst ? 'Craft my first friend!' : check.ok ? 'Craft squishy!' : escapeHtml(check.reason)}
+              ${freeFirst ? 'Shape my first friend!' : check.ok ? 'Shape squishy dough! ✨' : escapeHtml(check.reason)}
             </button>
             <button type="button" class="btn" data-close>Close</button>
           </div>
@@ -1491,6 +1919,10 @@ export class App {
                       this.cardHtml(s, {
                         selected: s.id === a || s.id === b,
                         pickAttr: 'data-breed-pick',
+                        extra:
+                          s.happiness < 35
+                            ? `<div class="breed-cheer-wrap"><button type="button" class="btn tiny" data-breed-pet="${escapeHtml(s.id)}">💕 Cheer up!</button></div>`
+                            : undefined,
                       }),
                     )
                     .join('')}
@@ -1648,15 +2080,19 @@ export class App {
             ${
               f.squishies.length
                 ? f.squishies
-                    .map((s) =>
-                      this.cardHtml(s, {
+                    .map((s) => {
+                      const isCarried = f.carriedSquishyId === s.id;
+                      return this.cardHtml(s, {
                         actions: `
                           <button type="button" class="btn tiny" data-pet="${escapeHtml(s.id)}">💕 Pet</button>
+                          <button type="button" class="btn tiny" data-dress="${escapeHtml(s.id)}">🎀 Dress</button>
+                          <button type="button" class="btn tiny" data-carry-id="${escapeHtml(s.id)}">${isCarried ? '⬇️ Down' : '👒 Ride'}</button>
                           <button type="button" class="btn tiny" data-rename="${escapeHtml(s.id)}">✏️ Name</button>
                           <button type="button" class="btn tiny" data-fav="${escapeHtml(s.id)}" aria-pressed="${Boolean(s.favorite)}">${s.favorite ? '⭐ Saved' : '☆ Save'}</button>
+                          <button type="button" class="btn tiny" data-set-avatar="${escapeHtml(s.id)}" title="Use on login screen">🖼️</button>
                         `,
-                      }),
-                    )
+                      });
+                    })
                     .join('')
                 : this.emptyFarmHtml()
             }
@@ -1692,6 +2128,132 @@ export class App {
       </div>`;
   }
 
+  private htmlHatch(): string {
+    const data = this.revealData;
+    if (!data) return '';
+    const isEgg = data.kind === 'breed';
+    const remaining = Math.max(1, 3 - this.hatchTaps);
+    const icons = isEgg ? ['🥚', '🥚', '🐣'] : ['🥟', '🍡', '✨'];
+    const emoji = icons[Math.min(this.hatchTaps, 2)]!;
+    const heading = isEgg ? '🥚 A mysterious egg appeared!' : '🥣 Magic dough is rising!';
+    const prompt = isEgg
+      ? `Tap the egg ${remaining} more time${remaining === 1 ? '' : 's'} to hatch!`
+      : `Squish the dough ${remaining} more time${remaining === 1 ? '' : 's'} to shape!`;
+    return `
+      <div class="modal-backdrop">
+        <div class="modal reveal-modal" role="dialog" aria-modal="true" aria-labelledby="hatch-title">
+          <header>
+            <h2 id="hatch-title">${heading}</h2>
+          </header>
+          <div class="hatch-stage">
+            <button type="button" class="hatch-orb tap-${this.hatchTaps}" id="hatch-tap-btn" data-autofocus aria-label="${escapeHtml(prompt)}">
+              <span class="hatch-emoji">${emoji}</span>
+              ${this.hatchTaps >= 1 ? '<span class="hatch-crack c1">✨</span>' : ''}
+              ${this.hatchTaps >= 2 ? '<span class="hatch-crack c2">🌟</span>' : ''}
+            </button>
+          </div>
+          <p class="modal-lead" style="font-size:1.05rem;font-weight:800">${escapeHtml(prompt)}</p>
+          <div class="hatch-dots" aria-hidden="true">
+            ${[0, 1, 2].map((i) => `<span class="hatch-dot ${i < this.hatchTaps ? 'filled' : ''}"></span>`).join('')}
+          </div>
+        </div>
+      </div>`;
+  }
+
+  private htmlDress(): string {
+    if (!this.account || !this.dressTarget) return '';
+    const s = this.account.farm.squishies.find((x) => x.id === this.dressTarget);
+    if (!s) return '';
+    const cur: AccessoryId = s.accessory ?? 'none';
+    const foundStamps = ensureCollection(this.account).length;
+    return `
+      <div class="modal-backdrop">
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="dress-title">
+          <header>
+            <h2 id="dress-title">🎀 Dress Up ${escapeHtml(s.name)}</h2>
+            <button type="button" class="icon-btn" data-goto-panel="${escapeHtml(this.dressReturnPanel ?? 'inventory')}" aria-label="Back">×</button>
+          </header>
+          <div class="dress-preview">
+            <img src="${getColoredSquishyDataUrl(s.traits.species, s.traits.color, s.traits.pattern, cur)}" alt="${escapeHtml(s.name)}" />
+            <div>
+              <div style="font-family:var(--font-display);font-weight:800;font-size:1.1rem">${escapeHtml(s.name)}</div>
+              <div class="muted">Unlock more accessories by filling your Album (${foundStamps} stamps)!</div>
+            </div>
+          </div>
+          <div class="acc-grid">
+            ${ACCESSORIES.map((acc) => {
+              const unlocked = isAccessoryUnlocked(this.account!, acc.id);
+              const active = cur === acc.id;
+              return `
+                <button type="button" class="acc-card ${active ? 'active' : ''} ${unlocked ? '' : 'locked'}" data-equip-acc="${acc.id}" ${unlocked ? '' : 'disabled'}>
+                  <span class="acc-emoji">${acc.emoji}</span>
+                  <strong>${escapeHtml(acc.label)}</strong>
+                  <span class="muted">${unlocked ? (active ? 'Wearing ✓' : 'Wear') : `🔒 ${acc.unlockStamps} stamps`}</span>
+                </button>`;
+            }).join('')}
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="btn primary" data-goto-panel="${escapeHtml(this.dressReturnPanel ?? 'inventory')}">Done! ✨</button>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  private htmlWardrobe(): string {
+    if (!this.account) return '';
+    const style = this.account.farmerStyle ?? DEFAULT_FARMER_STYLE;
+    const rows: {
+      key: keyof typeof DEFAULT_FARMER_STYLE;
+      label: string;
+      palette: readonly { label: string; hex: string }[];
+    }[] = [
+      { key: 'hairColor', label: '💇 Hair color', palette: FARMER_PALETTES.hair },
+      { key: 'overallColor', label: '👗 Overalls', palette: FARMER_PALETTES.overall },
+      { key: 'blouseColor', label: '👚 Shirt', palette: FARMER_PALETTES.blouse },
+      { key: 'hatColor', label: '👒 Straw hat', palette: FARMER_PALETTES.hat },
+      { key: 'bowColor', label: '🎀 Hat ribbon', palette: FARMER_PALETTES.bow },
+    ];
+    return `
+      <div class="modal-backdrop">
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="wardrobe-title">
+          <header>
+            <h2 id="wardrobe-title">👩‍🌾 Farmer Wardrobe</h2>
+            <button type="button" class="icon-btn" data-close aria-label="Close">×</button>
+          </header>
+          <p class="modal-lead">Pick your favorite outfit colors — your farmer updates live on the farm!</p>
+          <div class="upgrade-list">
+            ${rows
+              .map(
+                (r) => `
+                  <div class="wardrobe-row">
+                    <strong>${r.label}</strong>
+                    <div class="swatch-row">
+                      ${r.palette
+                        .map(
+                          (sw) => `
+                            <button
+                              type="button"
+                              class="swatch-btn ${style[r.key].toLowerCase() === sw.hex.toLowerCase() ? 'active' : ''}"
+                              style="background:${sw.hex}"
+                              title="${escapeHtml(sw.label)}"
+                              aria-label="${escapeHtml(r.label)}: ${escapeHtml(sw.label)}"
+                              data-wardrobe-key="${r.key}"
+                              data-wardrobe-val="${sw.hex}"
+                            ></button>`,
+                        )
+                        .join('')}
+                    </div>
+                  </div>`,
+              )
+              .join('')}
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="btn primary big" data-close>Looks great! ✨</button>
+          </div>
+        </div>
+      </div>`;
+  }
+
   private htmlReveal(): string {
     const data = this.revealData;
     if (!data || !this.account) return '';
@@ -1714,7 +2276,7 @@ export class App {
             <span class="reveal-sparkle s2" aria-hidden="true">🌟</span>
             <span class="reveal-sparkle s3" aria-hidden="true">💖</span>
             <span class="reveal-sparkle s4" aria-hidden="true">✨</span>
-            <img class="reveal-portrait" src="${getColoredSquishyDataUrl(t.species, t.color, t.pattern)}" alt="${escapeHtml(s.name)}" />
+            <img class="reveal-portrait" src="${getColoredSquishyDataUrl(t.species, t.color, t.pattern, s.accessory ?? 'none')}" alt="${escapeHtml(s.name)}" />
           </div>
           <h3 class="reveal-name">${escapeHtml(s.name)}</h3>
           <div class="reveal-traits">
@@ -1742,6 +2304,7 @@ export class App {
           </div>
           <div class="modal-actions reveal-actions">
             <button type="button" class="btn tiny" id="reveal-pet">💕 Pet</button>
+            <button type="button" class="btn tiny" id="reveal-dress">🎀 Dress</button>
             <button type="button" class="btn tiny" id="reveal-rename">✏️ Rename</button>
             <button type="button" class="btn tiny" id="reveal-fav" aria-pressed="${Boolean(s.favorite)}">${s.favorite ? '⭐ Saved' : '☆ Favorite'}</button>
             <button type="button" class="btn primary big" data-close>Yay! 🎉</button>
@@ -1793,10 +2356,15 @@ export class App {
 
         if (this.albumFilter === 'found' && foundInSpecies === 0) return '';
 
+        const mastery = speciesMastery(this.account!, sp);
+        const medalBadge = mastery.medalEmoji
+          ? `<span class="badge">${mastery.medalEmoji} ${mastery.medalLabel}</span>`
+          : `<span class="muted" style="font-size:0.75rem">Next medal: ${mastery.nextTarget}</span>`;
+
         return `
           <div class="album-section">
             <div class="album-section-head">
-              <span>${SPECIES_EMOJI[sp]} ${escapeHtml(SPECIES_LABEL[sp])}</span>
+              <span>${SPECIES_EMOJI[sp]} ${escapeHtml(SPECIES_LABEL[sp])} ${medalBadge}</span>
               <span class="muted">${foundInSpecies}/${totalInSpecies}</span>
             </div>
             <div class="stamp-grid">${cards.join('')}</div>
@@ -1851,6 +2419,7 @@ export class App {
   private htmlSettings(): string {
     const s = this.account!.settings;
     const soundOn = s?.soundEnabled !== false;
+    const musicOn = s?.musicEnabled !== false;
     const volPct = Math.round((s?.soundVolume ?? getSoundVolume()) * 100);
     const gfx = s?.graphicsQuality ?? 'high';
     const touchMode: TouchControlsMode = s?.showTouchControls ?? 'auto';
@@ -1864,7 +2433,7 @@ export class App {
           <div class="upgrade-list">
             <div class="upgrade-row">
               <div>
-                <strong>🔊 Sound</strong>
+                <strong>🔊 Sound Effects</strong>
                 <div class="muted">${soundOn ? 'On' : 'Muted'}</div>
               </div>
               <button type="button" class="btn primary" id="toggle-sound" aria-pressed="${soundOn}">${soundOn ? 'Turn off' : 'Turn on'}</button>
@@ -1873,6 +2442,13 @@ export class App {
                 <input id="sound-volume" class="volume-slider" type="range" min="0" max="100" value="${volPct}" aria-label="Sound volume" />
                 <strong id="sound-volume-val" style="min-width:40px;text-align:right">${volPct}%</strong>
               </div>
+            </div>
+            <div class="upgrade-row">
+              <div>
+                <strong>🎵 Cozy Music &amp; Nature</strong>
+                <div class="muted">${musicOn ? 'Gentle kalimba + birds' : 'Off'}</div>
+              </div>
+              <button type="button" class="btn primary" id="toggle-music" aria-pressed="${musicOn}">${musicOn ? 'Turn off' : 'Turn on'}</button>
             </div>
             <div class="upgrade-row">
               <div>
@@ -1901,6 +2477,19 @@ export class App {
                 <div class="muted">Bring back starter steps &amp; daily goals</div>
               </div>
               <button type="button" class="btn" id="btn-show-guide">Show guide</button>
+            </div>
+            <div class="upgrade-row">
+              <div>
+                <strong>💾 Family Save Backup</strong>
+                <div class="muted">Keep a backup file safe on this computer</div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button type="button" class="btn tiny" id="btn-export-save">⬇️ Backup</button>
+                <label class="btn tiny" style="cursor:pointer">
+                  ⬆️ Restore
+                  <input id="import-save-input" type="file" accept="application/json,.json" hidden />
+                </label>
+              </div>
             </div>
           </div>
           <div class="feature-box">
@@ -2005,12 +2594,12 @@ export class App {
             <button type="button" class="icon-btn" data-close aria-label="Close">×</button>
           </header>
           <ul class="help-list">
-            <li><strong>Touch:</strong> left stick to walk · ⟲ ⟳ turn camera · ✨ interact · 💕 pet · 🎒 bag</li>
-            <li><strong>Tap</strong> glowing rings or buildings to open them</li>
-            <li><kbd>W A S D</kbd> walk · right-drag look · scroll zoom</li>
-            <li><kbd>F</kbd> interact · <kbd>P</kbd> pet · <kbd>I</kbd> / <kbd>B</kbd> bag</li>
-            <li><kbd>C</kbd> album · <kbd>U</kbd> upgrades · <kbd>N</kbd> sleep · <kbd>H</kbd> help</li>
-            <li>⭐ Favorite friends in your Bag so they stay safe on the farm</li>
+            <li><strong>Walk:</strong> <kbd>W A S D</kbd>, touch stick, tap the grass, or click a compass direction!</li>
+            <li><strong>Pop fluff puffs:</strong> walk through or tap glowing cotton puffs in the meadow for free fluff!</li>
+            <li><strong>Play:</strong> <kbd>V</kbd> whistle to call squishies · <kbd>T</kbd> toss treats · kick the beach ball!</li>
+            <li><strong>Dress up:</strong> tap your farmer name to change outfits, or Dress Up &amp; Hat-Ride friends in your Bag!</li>
+            <li><strong>Photo Mode 📸:</strong> hide menus and save a Squishy Farm postcard!</li>
+            <li><kbd>F</kbd> interact · <kbd>P</kbd> pet · <kbd>I</kbd> bag · <kbd>C</kbd> album · <kbd>U</kbd> upgrades · <kbd>N</kbd> sleep</li>
           </ul>
           <div class="feature-box">
             <p><strong>Goal:</strong> Craft and hatch rare rainbow, sparkle, and ultra-soft friends to fill your sticker album!</p>
@@ -2051,7 +2640,7 @@ export class App {
     const typeAttr = opts.actions ? '' : 'type="button"';
     const disabledAttr = !opts.actions && opts.disabled ? 'disabled' : '';
     const happyFace = s.happiness >= 80 ? '🥰' : s.happiness >= 45 ? '😊' : '🥺';
-    const portrait = getColoredSquishyDataUrl(t.species, t.color, t.pattern);
+    const portrait = getColoredSquishyDataUrl(t.species, t.color, t.pattern, s.accessory ?? 'none');
 
     return `
       <${tag} ${typeAttr} ${disabledAttr} class="squish-card ${opts.selected ? 'selected' : ''} ${s.favorite ? 'favorited' : ''}" ${pick}>

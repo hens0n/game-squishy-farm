@@ -72,6 +72,9 @@ let _wood: THREE.Texture | null = null;
 let _leaves: THREE.Texture | null = null;
 let _glow: THREE.CanvasTexture | null = null;
 let _smoke: THREE.CanvasTexture | null = null;
+let _pathAlpha: THREE.CanvasTexture | null = null;
+let _discAlpha: THREE.CanvasTexture | null = null;
+let _petal: THREE.CanvasTexture | null = null;
 const _stucco = new Map<string, THREE.CanvasTexture>();
 
 export function makeGrassTexture(): THREE.Texture {
@@ -258,6 +261,73 @@ export function makeSmokeTexture(): THREE.CanvasTexture {
   return _smoke;
 }
 
+/** Soft feathered alpha mask for rectangular paths (rounded ends + soft edges). */
+export function makePathAlphaMask(): THREE.CanvasTexture {
+  if (_pathAlpha) return _pathAlpha;
+  const [c, ctx] = canvas(128);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, 128, 128);
+  // Horizontal edge feather
+  const gx = ctx.createLinearGradient(0, 0, 128, 0);
+  gx.addColorStop(0, 'rgba(255,255,255,0)');
+  gx.addColorStop(0.16, 'rgba(255,255,255,1)');
+  gx.addColorStop(0.84, 'rgba(255,255,255,1)');
+  gx.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = gx;
+  ctx.fillRect(0, 0, 128, 128);
+  // Vertical end feather
+  ctx.globalCompositeOperation = 'destination-in';
+  const gy = ctx.createLinearGradient(0, 0, 0, 128);
+  gy.addColorStop(0, 'rgba(255,255,255,0)');
+  gy.addColorStop(0.12, 'rgba(255,255,255,1)');
+  gy.addColorStop(0.88, 'rgba(255,255,255,1)');
+  gy.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = gy;
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.globalCompositeOperation = 'source-over';
+  _pathAlpha = new THREE.CanvasTexture(c);
+  _pathAlpha.userData.shared = true;
+  return _pathAlpha;
+}
+
+/** Soft radial feather alpha mask for grass/meadow discs. */
+export function makeSoftDiscAlphaMask(): THREE.CanvasTexture {
+  if (_discAlpha) return _discAlpha;
+  const [c, ctx] = canvas(128);
+  const g = ctx.createRadialGradient(64, 64, 24, 64, 64, 63);
+  g.addColorStop(0, 'rgba(255,255,255,1)');
+  g.addColorStop(0.72, 'rgba(255,255,255,0.92)');
+  g.addColorStop(0.92, 'rgba(255,255,255,0.35)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  _discAlpha = new THREE.CanvasTexture(c);
+  _discAlpha.userData.shared = true;
+  return _discAlpha;
+}
+
+/** Soft sakura petal texture for blossom breeze weather. */
+export function makePetalTexture(): THREE.CanvasTexture {
+  if (_petal) return _petal;
+  const [c, ctx] = canvas(64);
+  ctx.clearRect(0, 0, 64, 64);
+  const g = ctx.createRadialGradient(28, 26, 4, 32, 32, 26);
+  g.addColorStop(0, '#fff5f9');
+  g.addColorStop(0.55, '#ffb4d4');
+  g.addColorStop(1, '#ff7eb3');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.moveTo(32, 10);
+  ctx.bezierCurveTo(50, 16, 54, 42, 32, 54);
+  ctx.bezierCurveTo(10, 42, 14, 16, 32, 10);
+  ctx.closePath();
+  ctx.fill();
+  _petal = new THREE.CanvasTexture(c);
+  _petal.colorSpace = THREE.SRGBColorSpace;
+  _petal.userData.shared = true;
+  return _petal;
+}
+
 export function disposeProceduralTextures(): void {
   const disposeIfOwned = (t: THREE.Texture | null) => {
     if (t && t !== getEnvTexture('grass') && t !== getEnvTexture('path') && t !== getEnvTexture('wood') && t !== getEnvTexture('leaves')) {
@@ -270,6 +340,9 @@ export function disposeProceduralTextures(): void {
   disposeIfOwned(_leaves);
   _glow?.dispose();
   _smoke?.dispose();
+  _pathAlpha?.dispose();
+  _discAlpha?.dispose();
+  _petal?.dispose();
   for (const t of _stucco.values()) t.dispose();
   _grass = null;
   _path = null;
@@ -277,5 +350,8 @@ export function disposeProceduralTextures(): void {
   _leaves = null;
   _glow = null;
   _smoke = null;
+  _pathAlpha = null;
+  _discAlpha = null;
+  _petal = null;
   _stucco.clear();
 }

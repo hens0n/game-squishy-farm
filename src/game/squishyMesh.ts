@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { COLOR_HEX, SIZE_SCALE } from '../data/catalog';
-import type { ColorId, SoftnessId, Species, Squishy, WorldObstacle } from '../data/types';
+import type { AccessoryId, ColorId, SoftnessId, Species, Squishy, WorldObstacle } from '../data/types';
 import {
   getSharedHeartTexture,
   getSharedSparkleTexture,
@@ -547,6 +547,8 @@ interface SquishyMeshState {
   tailPivot: THREE.Object3D | null;
   starHalo: THREE.Object3D | null;
   crown: THREE.Group | null;
+  accessoryGroup: THREE.Group | null;
+  accessory: AccessoryId;
   orbit: THREE.Group | null;
   petHearts: THREE.Sprite[];
   sleepZs: THREE.Sprite[];
@@ -562,6 +564,12 @@ interface SquishyMeshState {
   currentMood: SquishyMood;
   nextBlinkAt: number;
   blinkTimer: number;
+
+  // Whistle recall & social buddy timers
+  callTimer: number;
+  callTargetX: number;
+  callTargetZ: number;
+  socialCooldown: number;
 
   // Pet spring state
   petTimer: number;
@@ -904,6 +912,135 @@ function addSpeciesFeatures(
   return { tailPivot, starHalo, rainbowEarMats };
 }
 
+// ── 3D Dress-Up Accessories ────────────────────────────────────────────────
+
+function buildAccessoryMesh(accessory: AccessoryId, hasCrown: boolean): THREE.Group | null {
+  if (!accessory || accessory === 'none') return null;
+  const g = new THREE.Group();
+  g.name = 'accessory';
+  const topY = BODY_H + (hasCrown ? 0.08 : 0);
+
+  if (accessory === 'sprout') {
+    const stemMat = new THREE.MeshStandardMaterial({ color: 0x4db854, roughness: 0.6 });
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x76e874, roughness: 0.5 });
+    const stem = new THREE.Mesh(getUnitCylGeo(), stemMat);
+    stem.scale.set(0.022, 0.22, 0.022);
+    stem.position.set(0, topY + 0.09, 0);
+    g.add(stem);
+    for (const side of [-1, 1]) {
+      const leaf = new THREE.Mesh(getUnitSphereGeo(), leafMat);
+      leaf.scale.set(0.11, 0.045, 0.065);
+      leaf.position.set(side * 0.095, topY + 0.2, 0);
+      leaf.rotation.z = side * 0.42;
+      g.add(leaf);
+    }
+  } else if (accessory === 'bow') {
+    const bowMat = new THREE.MeshPhysicalMaterial({ color: 0xff6eb4, roughness: 0.42, sheen: 0.6 });
+    const knotMat = new THREE.MeshPhysicalMaterial({ color: 0xffa6d4, roughness: 0.35 });
+    const bow = new THREE.Group();
+    bow.position.set(0.22, BODY_H - 0.06, 0.14);
+    bow.rotation.set(0.12, 0.3, -0.35);
+    for (const side of [-1, 1]) {
+      const loop = new THREE.Mesh(getUnitSphereGeo(), bowMat);
+      loop.scale.set(0.11, 0.075, 0.05);
+      loop.position.set(side * 0.1, 0, 0);
+      bow.add(loop);
+    }
+    const knot = new THREE.Mesh(getUnitSphereGeo(), knotMat);
+    knot.scale.setScalar(0.048);
+    bow.add(knot);
+    g.add(bow);
+  } else if (accessory === 'glasses') {
+    const frameMat = new THREE.MeshStandardMaterial({ color: 0x341e36, roughness: 0.3, metalness: 0.2 });
+    const lensMat = new THREE.MeshPhysicalMaterial({
+      color: 0xffe266,
+      transparent: true,
+      opacity: 0.62,
+      roughness: 0.15,
+      clearcoat: 0.9,
+    });
+    const ringGeo = new THREE.TorusGeometry(0.105, 0.016, 8, 20);
+    for (const side of [-1, 1]) {
+      const frame = new THREE.Mesh(ringGeo, frameMat);
+      frame.position.set(side * 0.175, 0.5, 0.495);
+      frame.rotation.y = side * 0.24;
+      g.add(frame);
+      const lens = new THREE.Mesh(new THREE.CircleGeometry(0.095, 16), lensMat);
+      lens.position.set(side * 0.175, 0.5, 0.498);
+      lens.rotation.y = side * 0.24;
+      g.add(lens);
+    }
+    const bridge = new THREE.Mesh(getUnitCylGeo(), frameMat);
+    bridge.scale.set(0.014, 0.14, 0.014);
+    bridge.rotation.z = Math.PI / 2;
+    bridge.position.set(0, 0.5, 0.52);
+    g.add(bridge);
+  } else if (accessory === 'flower') {
+    const cols = [0xff8ec8, 0xffe866, 0x8ef2cf, 0x84d0ff, 0xcfb0ff, 0xffb88c];
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const fl = new THREE.Mesh(
+        getUnitSphereGeo(),
+        new THREE.MeshStandardMaterial({ color: cols[i % cols.length]!, roughness: 0.45 }),
+      );
+      fl.scale.set(0.085, 0.06, 0.085);
+      fl.position.set(Math.cos(a) * 0.26, BODY_H - 0.05, Math.sin(a) * 0.26);
+      g.add(fl);
+      const c = new THREE.Mesh(getUnitSphereGeo(), getGoldCrownMat());
+      c.scale.setScalar(0.032);
+      c.position.set(Math.cos(a) * 0.26, BODY_H - 0.01, Math.sin(a) * 0.26);
+      g.add(c);
+    }
+  } else if (accessory === 'scarf') {
+    const scarfMat = new THREE.MeshPhysicalMaterial({ color: 0xff6d8c, roughness: 0.72, sheen: 0.6 });
+    const stripeMat = new THREE.MeshPhysicalMaterial({ color: 0xffe87a, roughness: 0.68 });
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.49, 0.072, 10, 28), scarfMat);
+    ring.rotation.x = Math.PI / 2;
+    ring.position.set(0, 0.21, 0);
+    g.add(ring);
+    const tail = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.22, 0.06), scarfMat);
+    tail.position.set(0.32, 0.14, 0.36);
+    tail.rotation.set(-0.22, 0.45, -0.18);
+    g.add(tail);
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.04, 0.065), stripeMat);
+    stripe.position.set(0.32, 0.09, 0.37);
+    stripe.rotation.set(-0.22, 0.45, -0.18);
+    g.add(stripe);
+  } else if (accessory === 'wizard') {
+    const hatMat = new THREE.MeshPhysicalMaterial({ color: 0x6c4ce0, roughness: 0.55, sheen: 0.65 });
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.36, 0.035, 22), hatMat);
+    brim.position.set(0, topY + 0.01, 0);
+    brim.castShadow = true;
+    g.add(brim);
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.46, 16), hatMat);
+    cone.position.set(0.02, topY + 0.23, -0.02);
+    cone.rotation.z = -0.14;
+    cone.castShadow = true;
+    g.add(cone);
+    const star = new THREE.Mesh(getMiniStarGeo(), getGoldCrownMat());
+    star.scale.setScalar(0.55);
+    star.position.set(0, topY + 0.2, 0.17);
+    g.add(star);
+  }
+  return g;
+}
+
+function disposeAccessoryGroup(group: THREE.Group): void {
+  group.traverse((child) => {
+    if (child instanceof THREE.Mesh) {
+      if (!child.geometry.userData?.shared) child.geometry.dispose();
+      const mat = child.material;
+      if (Array.isArray(mat)) {
+        mat.forEach((m) => {
+          if (!m.userData?.shared) m.dispose();
+        });
+      } else if (mat && !mat.userData?.shared) {
+        mat.dispose();
+      }
+    }
+  });
+}
+
 // ── Public API ─────────────────────────────────────────────────────────────
 
 export function buildSquishyMesh(squishy: Squishy): THREE.Group {
@@ -976,6 +1113,13 @@ export function buildSquishyMesh(squishy: Squishy): THREE.Group {
   if (hasCrown) {
     crown = buildCrown(BODY_H - 0.025);
     bodyPivot.add(crown);
+  }
+
+  // Optional 3D dress-up accessory!
+  const accessory: AccessoryId = squishy.accessory ?? 'none';
+  const accessoryGroup = buildAccessoryMesh(accessory, hasCrown);
+  if (accessoryGroup) {
+    bodyPivot.add(accessoryGroup);
   }
 
   // 4. Gentle orbiting vector sparkles ONLY on sparkle & rainbow!
@@ -1070,6 +1214,8 @@ export function buildSquishyMesh(squishy: Squishy): THREE.Group {
     tailPivot,
     starHalo,
     crown,
+    accessoryGroup,
+    accessory,
     orbit,
     petHearts,
     sleepZs,
@@ -1084,6 +1230,11 @@ export function buildSquishyMesh(squishy: Squishy): THREE.Group {
     currentMood: 'normal',
     nextBlinkAt: 2.5 + Math.random() * 2.5,
     blinkTimer: 0,
+
+    callTimer: 0,
+    callTargetX: 0,
+    callTargetZ: 0,
+    socialCooldown: 3 + Math.random() * 5,
 
     petTimer: 0,
     petScaleY: 1,
@@ -1139,6 +1290,42 @@ function wrapAngleDiff(diff: number): number {
 const tempColor = new THREE.Color();
 const tempEmissive = new THREE.Color();
 
+export function updateSquishyAccessory(mesh: THREE.Group, accessory: AccessoryId): void {
+  const st = mesh.userData.state as SquishyMeshState | undefined;
+  if (!st || st.accessory === accessory) return;
+  if (st.accessoryGroup) {
+    st.bodyPivot.remove(st.accessoryGroup);
+    disposeAccessoryGroup(st.accessoryGroup);
+    st.accessoryGroup = null;
+  }
+  st.accessory = accessory;
+  const next = buildAccessoryMesh(accessory, st.hasCrown);
+  if (next) {
+    st.bodyPivot.add(next);
+    st.accessoryGroup = next;
+  }
+}
+
+export function triggerSquishyCall(mesh: THREE.Group, targetX: number, targetZ: number): void {
+  const st = mesh.userData.state as SquishyMeshState | undefined;
+  if (!st) return;
+  st.callTimer = 5.5;
+  st.callTargetX = targetX;
+  st.callTargetZ = targetZ;
+  st.idleTimer = 0;
+  st.petScaleY = 1.24;
+  st.petScaleXZ = 0.88;
+  st.petVelY = 1.2;
+}
+
+export interface SquishyUpdateExtras {
+  treatPos?: THREE.Vector3 | null;
+  parentPos?: THREE.Vector3 | null;
+  neighborPos?: THREE.Vector3 | null;
+  carriedPos?: THREE.Vector3 | null;
+  carriedYaw?: number;
+}
+
 export function updateSquishyMesh(
   mesh: THREE.Group,
   squishy: Squishy,
@@ -1148,6 +1335,7 @@ export function updateSquishyMesh(
   camera: THREE.Camera,
   nightFactor = 0,
   obstacles?: WorldObstacle[],
+  extras?: SquishyUpdateExtras,
 ): void {
   const st = mesh.userData.state as SquishyMeshState | undefined;
   if (!st) return;
@@ -1155,7 +1343,36 @@ export function updateSquishyMesh(
   const safeDt = Math.min(dt, 0.05);
   const scale = st.scale;
   const happiness = squishy.happiness;
-  const sleeping = nightFactor > 0.65 && st.petTimer <= 0;
+
+  // Special Hat-Ride Carried Mode!
+  if (extras?.carriedPos) {
+    mesh.position.copy(extras.carriedPos);
+    st.shadowMesh.visible = false;
+    st.glowMesh.visible = false;
+    st.label.visible = false;
+    if (st.orbit) st.orbit.visible = false;
+    const rideScale = scale * 0.62;
+    const breath = Math.sin(time * 3.4 + st.bobPhase);
+    st.bodyPivot.position.y = 0;
+    st.bodyPivot.scale.set(
+      rideScale * (1 - breath * 0.04),
+      rideScale * (1 + breath * 0.06),
+      rideScale * (1 - breath * 0.04),
+    );
+    st.bodyPivot.rotation.set(0, extras.carriedYaw ?? st.yaw, Math.sin(time * 2.2) * 0.06);
+    if (st.currentMood !== 'happy') {
+      st.currentMood = 'happy';
+      st.bodyMat.map = makeBodyTexture(st.species, st.color, st.pattern, 'happy');
+    }
+    return;
+  } else if (!st.shadowMesh.visible) {
+    st.shadowMesh.visible = true;
+    st.glowMesh.visible = true;
+    if (st.orbit) st.orbit.visible = true;
+    mesh.position.y = 0;
+  }
+
+  const sleeping = nightFactor > 0.65 && st.petTimer <= 0 && st.callTimer <= 0;
 
   // Smooth sleep blend
   st.sleepBlend = THREE.MathUtils.lerp(st.sleepBlend, sleeping ? 1 : 0, Math.min(1, safeDt * 3.5));
@@ -1165,18 +1382,79 @@ export function updateSquishyMesh(
   const springK = st.softness === 'ultra' ? 150 : st.softness === 'super' ? 132 : 112;
   const springDamp = st.softness === 'ultra' ? 7.5 : st.softness === 'super' ? 9.0 : 10.5;
 
-  // ── 1. Wander & Obstacle Avoidance Steering ─────────────────────────────
+  // ── 1. Wander, Whistle Recall, Treat Attraction & Herd AI ───────────────
   let moving = false;
   let vx = 0;
   let vz = 0;
+  let moveSpeedBoost = 1.0;
+
+  if (st.callTimer > 0) {
+    st.callTimer = Math.max(0, st.callTimer - safeDt);
+  }
+  if (st.socialCooldown > 0) {
+    st.socialCooldown = Math.max(0, st.socialCooldown - safeDt);
+  }
 
   if (!sleeping && st.petTimer <= 0.4) {
-    if (st.idleTimer > 0) {
+    const treatPos = extras?.treatPos;
+    const treatDist = treatPos
+      ? Math.hypot(treatPos.x - mesh.position.x, treatPos.z - mesh.position.z)
+      : 999;
+
+    if (treatPos && treatDist < 12) {
+      // Hop excitedly toward tossed treat!
+      st.idleTimer = 0;
+      st.wanderAngle = Math.atan2(treatPos.x - mesh.position.x, treatPos.z - mesh.position.z);
+      moveSpeedBoost = 1.75;
+    } else if (st.callTimer > 0) {
+      // Called by farmer whistle!
+      const dx = playerPos.x - mesh.position.x;
+      const dz = playerPos.z - mesh.position.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 2.2) {
+        st.idleTimer = 0;
+        st.wanderAngle = Math.atan2(dx, dz);
+        moveSpeedBoost = 1.85;
+      } else {
+        st.callTimer = 0;
+        st.idleTimer = 1.4;
+        st.petTimer = Math.max(st.petTimer, 0.8);
+      }
+    } else if (st.idleTimer > 0) {
       st.idleTimer -= safeDt;
     } else {
+      // Cozy neighbor cuddle pause!
+      if (extras?.neighborPos && st.socialCooldown <= 0) {
+        const nd = Math.hypot(
+          extras.neighborPos.x - mesh.position.x,
+          extras.neighborPos.z - mesh.position.z,
+        );
+        if (nd > 0.7 && nd < 2.0 && Math.random() < 0.08) {
+          st.idleTimer = 1.5;
+          st.petTimer = Math.max(st.petTimer, 1.1);
+          st.petBurstTimer = Math.max(st.petBurstTimer, 0.9);
+          st.socialCooldown = 12 + Math.random() * 10;
+          st.yaw = Math.atan2(
+            extras.neighborPos.x - mesh.position.x,
+            extras.neighborPos.z - mesh.position.z,
+          );
+        }
+      }
+
       st.wanderTimer -= safeDt;
       if (st.wanderTimer <= 0) {
-        if (happiness >= 75 && Math.random() < 0.35) {
+        if (extras?.parentPos && Math.random() < 0.42) {
+          // Baby squishy trots toward its parent!
+          const dx = extras.parentPos.x - mesh.position.x;
+          const dz = extras.parentPos.z - mesh.position.z;
+          if (Math.hypot(dx, dz) > 2.2) {
+            st.wanderAngle = Math.atan2(dx, dz);
+            st.wanderTimer = 1.6 + Math.random() * 1.6;
+          } else {
+            st.idleTimer = 1.2 + Math.random() * 1.5;
+            st.wanderTimer = 0.4;
+          }
+        } else if (happiness >= 75 && Math.random() < 0.35) {
           const dx = playerPos.x - mesh.position.x;
           const dz = playerPos.z - mesh.position.z;
           st.wanderAngle = Math.atan2(dx, dz); // +Z forward convention
@@ -1193,7 +1471,7 @@ export function updateSquishyMesh(
 
     if (st.idleTimer <= 0) {
       moving = true;
-      const speedMul = happiness < 40 ? 0.45 : happiness >= 85 ? 1.15 : 1.0;
+      const speedMul = (happiness < 40 ? 0.45 : happiness >= 85 ? 1.15 : 1.0) * moveSpeedBoost;
       const speed = 0.68 * speedMul;
       vx = Math.sin(st.wanderAngle) * speed;
       vz = Math.cos(st.wanderAngle) * speed;

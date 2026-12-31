@@ -1,12 +1,15 @@
 import {
+  ACCESSORIES,
   BASE_SQUISHY_CAPACITY,
   breedCost,
+  CRAFT_MIXINS,
   craftCost,
   sellValue,
   UPGRADE_COSTS,
+  WEATHER_LIST,
   ZONE_DEFS,
 } from '../data/catalog';
-import type { Account, FarmState, Squishy } from '../data/types';
+import type { AccessoryId, Account, CraftMixinId, FarmState, Squishy, WeatherId } from '../data/types';
 import { breedTraits, createSquishy, randomTraits } from './genetics';
 import { saveAccount } from './account';
 import { checkAlbumMilestones, discoverTraits, type AlbumMilestoneReward } from './collection';
@@ -24,7 +27,7 @@ const PET_BONUS_COOLDOWN_MS = 1500;
 const SLEEP_COOLDOWN_MS = 1500;
 
 const lastPetBonusAt = new Map<string, number>();
-let lastSleepAt = 0;
+const lastSleepAtByUser = new Map<string, number>();
 
 export function getZoneAt(x: number, z: number) {
   for (const zone of ZONE_DEFS) {
@@ -35,21 +38,32 @@ export function getZoneAt(x: number, z: number) {
   return null;
 }
 
-export function canCraft(farm: FarmState): { ok: true } | { ok: false; reason: string } {
+export function mixinExtraMaterials(mixin: CraftMixinId = 'none'): number {
+  return CRAFT_MIXINS.find((m) => m.id === mixin)?.extraMaterials ?? 0;
+}
+
+export function canCraft(
+  farm: FarmState,
+  mixin: CraftMixinId = 'none',
+): { ok: true } | { ok: false; reason: string } {
   if (farm.squishies.length >= farm.maxSquishies) {
     return { ok: false, reason: 'Farm is full! Send some to a new home or upgrade capacity.' };
   }
   const cost = craftCost(farm.workshopLevel);
+  const totalMaterials = cost.materials + mixinExtraMaterials(mixin);
   if (farm.coins < cost.coins) {
     return { ok: false, reason: `Need ${cost.coins} coins.` };
   }
-  if (farm.materials < cost.materials) {
-    return { ok: false, reason: `Need ${cost.materials} materials.` };
+  if (farm.materials < totalMaterials) {
+    return { ok: false, reason: `Need ${totalMaterials} materials.` };
   }
   return { ok: true };
 }
 
-export function craftSquishy(account: Account):
+export function craftSquishy(
+  account: Account,
+  mixin: CraftMixinId = 'none',
+):
   | {
       ok: true;
       squishy: Squishy;
@@ -62,13 +76,13 @@ export function craftSquishy(account: Account):
   ensureQuests(account);
   const firstCraft = account.farm.totalCrafted === 0 && account.farm.squishies.length === 0;
   if (!firstCraft) {
-    const check = canCraft(account.farm);
+    const check = canCraft(account.farm, mixin);
     if (!check.ok) return check;
     const cost = craftCost(account.farm.workshopLevel);
     account.farm.coins -= cost.coins;
-    account.farm.materials -= cost.materials;
+    account.farm.materials -= cost.materials + mixinExtraMaterials(mixin);
   }
-  const traits = randomTraits(account.farm.workshopLevel);
+  const traits = randomTraits(account.farm.workshopLevel, firstCraft ? 'none' : mixin);
   // First friend is always a friendly blob so kids get a clear win
   if (firstCraft) {
     traits.species = 'blob';
@@ -187,6 +201,9 @@ export function sellSquishy(
     return { ok: false, reason: 'Keep at least one friend on the farm!' };
   }
   account.farm.squishies.splice(idx, 1);
+  if (account.farm.carriedSquishyId === id) {
+    account.farm.carriedSquishyId = null;
+  }
   const earned = sellValue(sold.traits, sold.generation);
   account.farm.coins += earned;
   account.farm.totalSold += 1;
@@ -213,11 +230,12 @@ export function petSquishy(
   s.happiness = Math.min(100, s.happiness + 8);
   let bonusMaterial = false;
   const now = Date.now();
-  const lastBonus = lastPetBonusAt.get(id) ?? 0;
-  // Happy squishies occasionally drop bonus fluff (brief per-squishy cooldown prevents spam printing)
+  const bonusKey = `${account.username}:${id}`;
+  const lastBonus = lastPetBonusAt.get(bonusKey) ?? 0;
+  // Happy squishies occasionally drop bonus fluff (brief per-account+squishy cooldown prevents spam printing)
   if (s.happiness >= 85 && now - lastBonus >= PET_BONUS_COOLDOWN_MS && Math.random() < 0.25) {
     account.farm.materials += 1;
-    lastPetBonusAt.set(id, now);
+    lastPetBonusAt.set(bonusKey, now);
     bonusMaterial = true;
   }
   recordDailyGoal(account, 'pet', 1, true);
@@ -280,13 +298,73 @@ export function upgradeFarm(
   return { ok: true };
 }
 
+export function collectMeadowFluff(account: Account): { amount: number } {
+  const amount = 1 + (Math.random() < 0.25 * Math.max(0, account.farm.pastureLevel - 1) ? 1 : 0);
+  account.farm.materials += amount;
+  recordDailyGoal(account, 'gather', 1, true);
+  markQuest(account, 'gather', true);
+  saveAccount(account);
+  return { amount };
+}
+
+export function feedTreatToSquishy(
+  account: Account,
+  id: string,
+): { ok: boolean; happiness: number; bonusCoin: number } {
+  const s = account.farm.squishies.find((sq) => sq.id === id);
+  if (!s) return { ok: false, happiness: 0, bonusCoin: 0 };
+  s.happiness = Math.min(100, s.happiness + 12);
+  const bonusCoin = s.happiness >= 90 ? 2 : 1;
+  account.farm.coins += bonusCoin;
+  recordDailyGoal(account, 'pet', 1, true);
+  markQuest(account, 'pet', true);
+  saveAccount(account);
+  return { ok: true, happiness: s.happiness, bonusCoin };
+}
+
+export function isAccessoryUnlocked(account: Account, accessory: AccessoryId): boolean {
+  const def = ACCESSORIES.find((a) => a.id === accessory);
+  if (!def) return false;
+  return (account.farm.collection?.length ?? 0) >= def.unlockStamps;
+}
+
+export function equipAccessory(
+  account: Account,
+  squishyId: string,
+  accessory: AccessoryId,
+): { ok: true } | { ok: false; reason: string } {
+  const s = account.farm.squishies.find((sq) => sq.id === squishyId);
+  if (!s) return { ok: false, reason: 'Friend not found.' };
+  if (!isAccessoryUnlocked(account, accessory)) {
+    const def = ACCESSORIES.find((a) => a.id === accessory);
+    return { ok: false, reason: `Unlock at ${def?.unlockStamps ?? 0} album stamps!` };
+  }
+  s.accessory = accessory;
+  saveAccount(account);
+  return { ok: true };
+}
+
+export function setCarriedSquishy(account: Account, squishyId: string | null): void {
+  if (squishyId && !account.farm.squishies.some((s) => s.id === squishyId)) {
+    account.farm.carriedSquishyId = null;
+  } else {
+    account.farm.carriedSquishyId = squishyId;
+  }
+  saveAccount(account);
+}
+
 export function tickDay(account: Account): boolean {
   const now = Date.now();
-  if (now - lastSleepAt < SLEEP_COOLDOWN_MS) return false;
-  lastSleepAt = now;
+  const prevSleep = lastSleepAtByUser.get(account.username) ?? 0;
+  if (now - prevSleep < SLEEP_COOLDOWN_MS) return false;
+  lastSleepAtByUser.set(account.username, now);
   account.farm.day += 1;
   // Jump toward morning of next day
   account.farm.timeOfDay = 0.25;
+  // Roll cozy weather for the new day (higher chance of magical weather than pure sunny!)
+  const weatherWeights: WeatherId[] = ['sunny', 'sunny', 'petals', 'petals', 'rainbow', 'starfall'];
+  const nextWeather = weatherWeights[Math.floor(Math.random() * weatherWeights.length)] ?? WEATHER_LIST[0]!;
+  account.farm.weather = nextWeather;
   for (const s of account.farm.squishies) {
     s.age += 1;
     s.happiness = Math.max(20, s.happiness - 2);
