@@ -91,27 +91,7 @@ export const MODEL_URLS = {
   pfLayerCake: '/models/polyfork/layer-cake-45d142.glb',
   pfGingerbread: '/models/polyfork/gingerbread-man-4766ed.glb',
 
-  // ── Kenney Nature Kit (CC0) ───────────────────────────
-  kTreeOak: '/models/kenney/tree_oak.glb',
-  kTreeOakDark: '/models/kenney/tree_oak_dark.glb',
-  kTreeDetailed: '/models/kenney/tree_detailed.glb',
-  kTreeDetailedDark: '/models/kenney/tree_detailed_dark.glb',
-  kTreeDefault: '/models/kenney/tree_default.glb',
-  kTreeTall: '/models/kenney/tree_tall.glb',
-  kTreeFat: '/models/kenney/tree_fat.glb',
-  kTreeCone: '/models/kenney/tree_cone.glb',
-  kTreeSimple: '/models/kenney/tree_simple.glb',
-  kTreePineTallA: '/models/kenney/tree_pineTallA_detailed.glb',
-  kTreePineTallB: '/models/kenney/tree_pineTallB_detailed.glb',
-  kTreePineRound: '/models/kenney/tree_pineRoundA.glb',
-  kTreeSmall: '/models/kenney/tree_small.glb',
-  kTreeThin: '/models/kenney/tree_thin.glb',
-  kTreePlateau: '/models/kenney/tree_plateau.glb',
-  kBush: '/models/kenney/plant_bush.glb',
-  kBushDetailed: '/models/kenney/plant_bushDetailed.glb',
-  kBushLarge: '/models/kenney/plant_bushLarge.glb',
-  kBushSmall: '/models/kenney/plant_bushSmall.glb',
-  kBushTriangle: '/models/kenney/plant_bushTriangle.glb',
+  // ── Kenney Nature Kit (CC0 — curated warm accents) ────
   kFlowerPurpleA: '/models/kenney/flower_purpleA.glb',
   kFlowerPurpleB: '/models/kenney/flower_purpleB.glb',
   kFlowerRedA: '/models/kenney/flower_redA.glb',
@@ -119,28 +99,13 @@ export const MODEL_URLS = {
   kFlowerYellowA: '/models/kenney/flower_yellowA.glb',
   kFlowerYellowB: '/models/kenney/flower_yellowB.glb',
   kFlowerYellowC: '/models/kenney/flower_yellowC.glb',
-  kGrass: '/models/kenney/grass.glb',
-  kGrassLarge: '/models/kenney/grass_large.glb',
-  kGrassLeafs: '/models/kenney/grass_leafs.glb',
-  kGrassLeafsLarge: '/models/kenney/grass_leafsLarge.glb',
-  kRockLargeA: '/models/kenney/rock_largeA.glb',
-  kRockLargeB: '/models/kenney/rock_largeB.glb',
-  kRockLargeC: '/models/kenney/rock_largeC.glb',
-  kRockSmallA: '/models/kenney/rock_smallA.glb',
-  kRockSmallB: '/models/kenney/rock_smallB.glb',
-  kRockSmallC: '/models/kenney/rock_smallC.glb',
-  kRockFlat: '/models/kenney/rock_smallFlatA.glb',
-  kRockTallA: '/models/kenney/rock_tallA.glb',
-  kRockTallB: '/models/kenney/rock_tallB.glb',
   kFenceSimple: '/models/kenney/fence_simple.glb',
-  kFenceLow: '/models/kenney/fence_simpleLow.glb',
   kFenceGate: '/models/kenney/fence_gate.glb',
   kFencePlanks: '/models/kenney/fence_planks.glb',
   kCropPumpkin: '/models/kenney/crop_pumpkin.glb',
   kCropCarrot: '/models/kenney/crop_carrot.glb',
   kCropMelon: '/models/kenney/crop_melon.glb',
   kCornC: '/models/kenney/crops_cornStageC.glb',
-  kCornD: '/models/kenney/crops_cornStageD.glb',
   kWheat: '/models/kenney/crops_wheatStageB.glb',
   kDirtSingle: '/models/kenney/crops_dirtSingle.glb',
   kMushroomRed: '/models/kenney/mushroom_red.glb',
@@ -148,9 +113,6 @@ export const MODEL_URLS = {
   kLog: '/models/kenney/log.glb',
   kLogStack: '/models/kenney/log_stack.glb',
   kStump: '/models/kenney/stump_round.glb',
-  kPathStone: '/models/kenney/path_stone.glb',
-  kPathStoneCircle: '/models/kenney/path_stoneCircle.glb',
-  kPathWood: '/models/kenney/path_wood.glb',
   kSign: '/models/kenney/sign.glb',
   kTent: '/models/kenney/tent_smallOpen.glb',
   kCampfire: '/models/kenney/campfire_stones.glb',
@@ -440,6 +402,7 @@ export function placeAny(
   return placeModel(scene, key, x, z, { randomYaw: true, ...opts });
 }
 
+/** Warm, cohesive storybook trees (Polyfork oaks, maples, cherry blossoms, fruit trees, birches, pines). */
 export const TREE_KEYS: readonly ModelKey[] = [
   'pfOak',
   'pfBroadOak',
@@ -448,32 +411,13 @@ export const TREE_KEYS: readonly ModelKey[] = [
   'pfPine',
   'pfFruitTree',
   'pfCherryBlossom',
-  'kTreeOak',
-  'kTreeOakDark',
-  'kTreeDetailed',
-  'kTreeDetailedDark',
-  'kTreeDefault',
-  'kTreeTall',
-  'kTreeFat',
-  'kTreeCone',
-  'kTreeSimple',
-  'kTreePineTallA',
-  'kTreePineTallB',
-  'kTreePineRound',
-  'kTreeSmall',
-  'kTreeThin',
-  'kTreePlateau',
 ];
 
+/** Warm lush rounded bushes (no jarring cyan low-poly triangles). */
 export const BUSH_KEYS: readonly ModelKey[] = [
   'pfLeafyBush',
   'pfRoundBush',
   'pfBush',
-  'kBush',
-  'kBushDetailed',
-  'kBushLarge',
-  'kBushSmall',
-  'kBushTriangle',
 ];
 
 /** Natural wild ground flowers only (no boxy wooden planters). */
@@ -494,15 +438,12 @@ export const PLANTER_KEYS: readonly ModelKey[] = [
   'pfPlanter',
 ];
 
+/** Lush warm meadow grass tufts (no spiky teal triangles). */
 export const GRASS_KEYS: readonly ModelKey[] = [
   'pfGrassTuftA',
   'pfGrassTuftB',
   'pfGrassTuftC',
   'pfBeachGrass',
-  'kGrass',
-  'kGrassLarge',
-  'kGrassLeafs',
-  'kGrassLeafsLarge',
 ];
 
 export const ROCK_KEYS: readonly ModelKey[] = [
@@ -512,14 +453,6 @@ export const ROCK_KEYS: readonly ModelKey[] = [
   'pfSmallRockA',
   'pfSmallRockB',
   'pfSmallRockC',
-  'kRockLargeA',
-  'kRockLargeB',
-  'kRockLargeC',
-  'kRockSmallA',
-  'kRockSmallB',
-  'kRockSmallC',
-  'kRockTallA',
-  'kRockTallB',
 ];
 
 export const PATH_KEYS: readonly ModelKey[] = [
@@ -529,17 +462,12 @@ export const PATH_KEYS: readonly ModelKey[] = [
   'pfPathSlab',
   'pfPathLarge',
   'pfPathSmall',
-  'kPathStone',
-  'kPathWood',
-  'kRockFlat',
 ];
 
-/** Cohesive wooden farm fences (normalized by targetHeight). */
+/** Uniform cozy wooden ranch fences. */
 export const FENCE_KEYS: readonly ModelKey[] = [
-  'pfPalisade',
-  'kFenceSimple',
   'kFencePlanks',
-  'kFenceLow',
+  'kFenceSimple',
 ];
 
 export const MARKET_GOODS: readonly ModelKey[] = [

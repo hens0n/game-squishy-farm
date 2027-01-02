@@ -79,6 +79,12 @@ const _sunNightCol = new THREE.Color(0xd8e4ff);
 const _fogDay = new THREE.Color(0xcde6f6);
 const _fogDusk = new THREE.Color(0xebb8a8);
 const _fogNight = new THREE.Color(0x181c38);
+const _peakDay = new THREE.Color(0x7fb0d6);
+const _peakDusk = new THREE.Color(0xb67b9c);
+const _peakNight = new THREE.Color(0x20274c);
+const _cloudDay = new THREE.Color(0xffffff);
+const _cloudDusk = new THREE.Color(0xffc9a8);
+const _cloudNight = new THREE.Color(0x52608a);
 
 const _tmpMat4 = new THREE.Matrix4();
 const _tmpQuat = new THREE.Quaternion();
@@ -127,11 +133,18 @@ export type WorldHandles = {
   _smokeGroup: THREE.Group;
   _lanternHalos: THREE.Sprite[];
   _lanternBulbs: THREE.Mesh[];
+  _lanternPools: THREE.Mesh[];
+  _windowGlows: THREE.Mesh[];
+  _cloudMats: THREE.MeshStandardMaterial[];
+  _peakMat: THREE.MeshStandardMaterial;
+  _sunMotes: THREE.Points;
+  _birds: THREE.Group;
   _zoneLabels: THREE.Sprite[];
   _pondMat: THREE.ShaderMaterial | null;
   _skyMat: THREE.ShaderMaterial;
   _campfireHalo: THREE.Sprite | null;
   _campfireFlames: THREE.Mesh[];
+  _campfireEmbers: THREE.Points | null;
   _workshopLight: THREE.PointLight;
   _marketLight: THREE.PointLight;
   _upgradeGroups: {
@@ -458,6 +471,9 @@ export function buildWorld(scene: THREE.Scene): WorldHandles {
   const zonePickables: THREE.Object3D[] = [];
   const lanternHalos: THREE.Sprite[] = [];
   const lanternBulbs: THREE.Mesh[] = [];
+  const lanternPools: THREE.Mesh[] = [];
+  const windowGlows: THREE.Mesh[] = [];
+  const cloudMats: THREE.MeshStandardMaterial[] = [];
   const zoneLabels: THREE.Sprite[] = [];
   const ownedTextures: THREE.Texture[] = [];
 
@@ -519,55 +535,103 @@ export function buildWorld(scene: THREE.Scene): WorldHandles {
   marketLight.position.set(0, 3.6, 14.0);
   worldGroup.add(marketLight);
 
-  // ── Ground & Tailored Grass Repeat (zero z-fighting) ──
-  const groundTex = makeGrassTextureWithRepeat(14, 14);
+  // ── Vertex-Colored Sculpted Meadow Terrain (flat inside yard, gently rolling outside) ──
+  const groundTex = makeGrassTextureWithRepeat(18, 18);
   ownedTextures.push(groundTex);
+  const groundGeo = new THREE.PlaneGeometry(128, 128, 76, 76);
+  groundGeo.rotateX(-Math.PI / 2);
+  const gPos = groundGeo.getAttribute('position') as THREE.BufferAttribute;
+  const gColors = new Float32Array(gPos.count * 3);
+  const cSunlit = new THREE.Color(0xf2ffc8);
+  const cMeadow = new THREE.Color(0xdcf5b8);
+  const cClover = new THREE.Color(0xbce8a2);
+  const cForest = new THREE.Color(0x88c97c);
+  const cTemp = new THREE.Color();
+
+  for (let i = 0; i < gPos.count; i++) {
+    const gx = gPos.getX(i);
+    const gz = gPos.getZ(i);
+    const r = Math.hypot(gx, gz);
+    const angle = Math.atan2(gz, gx);
+
+    // Keep playable yard (r <= 30.2) dead flat for flush buildings/shadows; sculpt soft rolling valley outside
+    if (r > 30.5) {
+      const t = THREE.MathUtils.clamp((r - 30.5) / 26, 0, 1);
+      const smooth = t * t * (3 - 2 * t);
+      const waves =
+        0.55 +
+        0.3 * Math.sin(angle * 3.0 + 0.6) +
+        0.22 * Math.cos(angle * 5.0 - 0.9) +
+        0.15 * Math.sin(gx * 0.08) * Math.cos(gz * 0.08);
+      gPos.setY(i, smooth * (2.6 + waves * 2.8));
+    }
+
+    // Dappled organic meadow variation (eliminates flat grass tiling monotony!)
+    const n1 = Math.sin(gx * 0.16 + 0.5) * Math.cos(gz * 0.15 - 0.4) * 0.5 + 0.5;
+    const n2 = Math.sin((gx + gz) * 0.11) * 0.5 + 0.5;
+    const courtyardWarm = Math.exp(-((gx * gx + (gz - 4.2) * (gz - 4.2)) / 95));
+    const pastureWarm = Math.exp(-((gx * gx + (gz + 9.2) * (gz + 9.2)) / 80));
+
+    cTemp.copy(cMeadow).lerp(cClover, n1 * 0.55);
+    cTemp.lerp(cSunlit, Math.min(1, (courtyardWarm + pastureWarm) * 0.65 + n2 * 0.18));
+    if (r > 24) {
+      cTemp.lerp(cForest, THREE.MathUtils.clamp((r - 24) / 24, 0, 0.85));
+    }
+    gColors[i * 3] = cTemp.r;
+    gColors[i * 3 + 1] = cTemp.g;
+    gColors[i * 3 + 2] = cTemp.b;
+  }
+  groundGeo.setAttribute('color', new THREE.BufferAttribute(gColors, 3));
+  groundGeo.computeVertexNormals();
+
   const ground = new THREE.Mesh(
-    new THREE.CircleGeometry(46, 96),
+    groundGeo,
     new THREE.MeshStandardMaterial({
       map: groundTex,
+      vertexColors: true,
       roughness: 0.94,
       metalness: 0,
-      color: 0xe6f8d4,
     }),
   );
-  ground.rotation.x = -Math.PI / 2;
   ground.position.y = 0;
   ground.receiveShadow = true;
   worldGroup.add(ground);
 
-  // Soft outer rolling meadow skirt seamlessly blending into ground
-  const outer = new THREE.Mesh(
-    new THREE.RingGeometry(36, 78, 72),
-    new THREE.MeshStandardMaterial({
-      color: 0x5ca854,
-      roughness: 0.98,
-      side: THREE.DoubleSide,
-    }),
-  );
-  outer.rotation.x = -Math.PI / 2;
-  outer.position.y = -0.04;
-  outer.receiveShadow = true;
-  worldGroup.add(outer);
-
-  // ── Lush rolling hills framing the horizon (two layered green bands) ──
-  const nearHillMat = new THREE.MeshStandardMaterial({ color: 0x62b458, roughness: 0.94 });
-  const farHillMat = new THREE.MeshStandardMaterial({ color: 0x4f9f56, roughness: 0.98 });
+  // ── 3-Layer Atmospheric Storybook Horizon Hills & Distant Peaks ──
+  const nearHillMat = new THREE.MeshStandardMaterial({ color: 0x67ba59, roughness: 0.94 });
+  const midHillMat = new THREE.MeshStandardMaterial({ color: 0x4ea25d, roughness: 0.97 });
+  const peakMat = new THREE.MeshStandardMaterial({ color: _peakDay.clone(), roughness: 1 });
   const hillGeo = new THREE.SphereGeometry(1, 20, 14);
-  for (let i = 0; i < 16; i++) {
-    const a = (i / 16) * Math.PI * 2 + 0.14;
-    const isFar = i % 2 === 1;
-    const r = (isFar ? 64 : 52) + hash2(i, 1) * 7;
-    const rx = (isFar ? 22 : 16) + hash2(i, 2) * 9;
-    const ry = (isFar ? 9.5 : 6.2) + hash2(i, 3) * 3.8;
-    const rz = (isFar ? 15 : 11) + hash2(i, 4) * 5;
-    const hill = new THREE.Mesh(hillGeo, isFar ? farHillMat : nearHillMat);
-    hill.position.set(Math.cos(a) * r, -1.6, Math.sin(a) * r);
+  for (let i = 0; i < 18; i++) {
+    const a = (i / 18) * Math.PI * 2 + 0.14;
+    const isMid = i % 2 === 1;
+    const r = (isMid ? 64 : 52) + hash2(i, 1) * 7;
+    const rx = (isMid ? 23 : 16) + hash2(i, 2) * 9;
+    const ry = (isMid ? 10.5 : 6.4) + hash2(i, 3) * 3.8;
+    const rz = (isMid ? 15 : 11) + hash2(i, 4) * 5;
+    const hill = new THREE.Mesh(hillGeo, isMid ? midHillMat : nearHillMat);
+    hill.position.set(Math.cos(a) * r, -1.2, Math.sin(a) * r);
     hill.rotation.y = -a + Math.PI * 0.5;
     hill.scale.set(rx, ry, rz);
     hill.receiveShadow = true;
     worldGroup.add(hill);
   }
+  // Soft misty distant mountain peaks on the far horizon
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2 + 0.25;
+    const r = 82 + hash2(i, 5) * 10;
+    const peak = new THREE.Mesh(
+      new THREE.ConeGeometry(16 + hash2(i, 6) * 10, 22 + hash2(i, 7) * 12, 7),
+      peakMat,
+    );
+    peak.position.set(Math.cos(a) * r, 5.5, Math.sin(a) * r);
+    peak.rotation.y = hash2(i, 8) * Math.PI;
+    peak.scale.set(1.35, 1, 0.9);
+    worldGroup.add(peak);
+  }
+
+  // ── Spinning Storybook Windmill on the Northeast Hillside ──
+  addHillsideWindmill(worldGroup, 26, -42, animatables, windowGlows);
 
   // ── Paths radiating from central spawn courtyard (0, 4.2) ──
   addPath(worldGroup, ownedTextures, 0, 4.2, -12, -8);
@@ -627,14 +691,22 @@ export function buildWorld(scene: THREE.Scene): WorldHandles {
   // ── Perimeter fence (normalized height, r = 30.4) ────
   addPerimeterFence(worldGroup, batcher);
 
-  // ── Forest ring (normalized height 4.6–7.4m, instanced!) ─
-  for (let i = 0; i < 42; i++) {
-    const a = (i / 42) * Math.PI * 2 + (hash2(i, 4) - 0.5) * 0.14;
-    const r = 32.5 + hash2(i, 5) * 7.5 + (i % 3) * 1.4;
+  // ── Forest ring (lush Polyfork canopy + signature Cherry Blossoms!) ─
+  for (let i = 0; i < 48; i++) {
+    const a = (i / 48) * Math.PI * 2 + (hash2(i, 4) - 0.5) * 0.12;
+    const r = 32.2 + hash2(i, 5) * 8.2 + (i % 3) * 1.4;
     const x = Math.cos(a) * r;
     const z = Math.sin(a) * r;
-    const targetH = 4.8 + hash2(i, 6) * 2.6;
-    if (
+    const targetH = 5.2 + hash2(i, 6) * 2.8;
+    const pickKey: ModelKey | null = i % 6 === 0 && hasModel('pfCherryBlossom') ? 'pfCherryBlossom' : null;
+    if (pickKey) {
+      batcher.add(pickKey, x, z, {
+        targetHeight: targetH,
+        rotY: hash2(i, 97) * Math.PI * 2,
+        castShadow: true,
+        receiveShadow: true,
+      });
+    } else if (
       !batcher.addAny(TREE_KEYS, 100 + i, x, z, {
         targetHeight: targetH,
         castShadow: true,
@@ -644,26 +716,35 @@ export function buildWorld(scene: THREE.Scene): WorldHandles {
       addFallbackTree(worldGroup, x, z, targetH / 3.8);
     }
   }
-  // Framing midground grove accents (outside playable courtyard)
-  const accents: [number, number, number][] = [
-    [-21, 9, 5.8],
-    [20, 10, 5.4],
-    [-12, 22, 5.6],
-    [12, -23, 5.2],
-    [-22, -13, 6.0],
-    [22, -5, 5.2],
-    [-10, -24, 5.5],
-    [16, 18, 5.6],
+  // Framing midground grove accents (including signature pink Cherry Blossoms framing the pond!)
+  const accents: [number, number, number, ModelKey?][] = [
+    [-19, -15, 6.2, 'pfCherryBlossom'],
+    [18, -16, 5.8, 'pfCherryBlossom'],
+    [-21, 9, 5.8, 'pfMaple'],
+    [20, 10, 5.6, 'pfFruitTree'],
+    [-12, 22, 5.8, 'pfOak'],
+    [12, -24, 5.6, 'pfBirch'],
+    [-22, -11, 6.2, 'pfBroadOak'],
+    [22, -4, 5.4, 'pfMaple'],
+    [-10, -24, 5.8, 'pfCherryBlossom'],
+    [16, 18, 5.8, 'pfOak'],
   ];
   for (let i = 0; i < accents.length; i++) {
-    const [x, z, h] = accents[i]!;
-    if (
-      !batcher.addAny(TREE_KEYS, 200 + i, x, z, {
+    const [x, z, h, preferred] = accents[i]!;
+    const ok =
+      (preferred &&
+        batcher.add(preferred, x, z, {
+          targetHeight: h,
+          rotY: hash2(i, 45) * Math.PI * 2,
+          castShadow: true,
+          receiveShadow: true,
+        })) ||
+      batcher.addAny(TREE_KEYS, 200 + i, x, z, {
         targetHeight: h,
         castShadow: true,
         receiveShadow: true,
-      })
-    ) {
+      });
+    if (!ok) {
       addFallbackTree(worldGroup, x, z, h / 3.8);
     }
     obstacles.push({ kind: 'circle', x, z, r: 0.7 });
@@ -742,16 +823,17 @@ export function buildWorld(scene: THREE.Scene): WorldHandles {
   addCropField(batcher, 18.5, -18.5, -0.42);
   addCropField(batcher, 20.5, 6.5, 1.05);
 
-  // ── Floating cozy clouds (bob smoothly around baseY!) ─
-  for (let i = 0; i < 10; i++) {
-    const cloud = makeCloudMesh(i);
-    const baseY = 17 + hash2(i, 21) * 9;
+  // ── Floating cozy clouds (sunset-tinted, drift gently across sky!) ─
+  for (let i = 0; i < 12; i++) {
+    const { group: cloud, mat } = makeCloudMesh(i);
+    cloudMats.push(mat);
+    const baseY = 17.5 + hash2(i, 21) * 9.5;
     cloud.position.set(
-      (hash2(i, 20) - 0.5) * 78,
+      (hash2(i, 20) - 0.5) * 90,
       baseY,
-      (hash2(i, 22) - 0.5) * 78,
+      (hash2(i, 22) - 0.5) * 86,
     );
-    cloud.userData.drift = 0.1 + hash2(i, 23) * 0.2;
+    cloud.userData.drift = 0.08 + hash2(i, 23) * 0.16;
     cloud.userData.baseX = cloud.position.x;
     cloud.userData.baseY = baseY;
     cloud.userData.phase = hash2(i, 24) * Math.PI * 2;
@@ -841,20 +923,28 @@ export function buildWorld(scene: THREE.Scene): WorldHandles {
 
   const glowTex = makeGlowSpriteTexture();
 
-  addWorkshop(worldGroup, -12, -10.6, obstacles, zonePickables, smokeGroup, smokeTex, animatables);
+  addWorkshop(worldGroup, -12, -10.6, obstacles, zonePickables, smokeGroup, smokeTex, animatables, windowGlows);
   addPen(worldGroup, ownedTextures, 12, -8, animatables, obstacles, zonePickables, batcher);
   addMarket(worldGroup, 0, 15.8, obstacles, zonePickables, batcher);
-  const pondMat = addPond(worldGroup, 0, -17.5, animatables, obstacles, batcher);
-  addFarmhouse(worldGroup, -8.5, 2.4, obstacles, smokeGroup, smokeTex, animatables, batcher);
-  const { halo: campfireHalo, flames: campfireFlames } = addYardProps(
+  const pondMat = addPond(worldGroup, 0, -17.5, animatables, obstacles, batcher, glowTex);
+  addFarmhouse(worldGroup, -8.5, 2.4, obstacles, smokeGroup, smokeTex, animatables, batcher, windowGlows);
+  const {
+    halo: campfireHalo,
+    flames: campfireFlames,
+    embers: campfireEmbers,
+  } = addYardProps(
     worldGroup,
     glowTex,
     lanternHalos,
     lanternBulbs,
+    lanternPools,
     obstacles,
     animatables,
     batcher,
   );
+  addCourtyardSignpost(worldGroup, -3.15, 0.45, obstacles);
+  addPastureDecorations(worldGroup, 0, -9.2, animatables);
+  addFairyLightGarlands(worldGroup, glowTex, lanternBulbs, lanternHalos);
   addAmbientDressing(worldGroup, obstacles, batcher);
 
   // ── Visually evolving upgrade decorations ─────────────
@@ -870,10 +960,18 @@ export function buildWorld(scene: THREE.Scene): WorldHandles {
   batcher.flush(worldGroup);
   detailBatcher.flush(detailGroup);
 
-  // ── Cozy living particles: 3D fluttering butterflies & soft glow fireflies ─
+  // ── Cozy living particles: 3D fluttering butterflies, sun-motes, soaring birds & glow fireflies ─
   const butterflies = makeButterflyField();
   detailGroup.add(butterflies);
   animatables.push(butterflies);
+
+  const sunMotes = makeSunMotes(glowTex);
+  detailGroup.add(sunMotes);
+  animatables.push(sunMotes);
+
+  const birds = makeSoaringBirds();
+  worldGroup.add(birds);
+  animatables.push(birds);
 
   const sparkles = makeSparkleField(glowTex);
   worldGroup.add(sparkles);
@@ -918,11 +1016,18 @@ export function buildWorld(scene: THREE.Scene): WorldHandles {
     _smokeGroup: smokeGroup,
     _lanternHalos: lanternHalos,
     _lanternBulbs: lanternBulbs,
+    _lanternPools: lanternPools,
+    _windowGlows: windowGlows,
+    _cloudMats: cloudMats,
+    _peakMat: peakMat,
+    _sunMotes: sunMotes,
+    _birds: birds,
     _zoneLabels: zoneLabels,
     _pondMat: pondMat,
     _skyMat: skyMat,
     _campfireHalo: campfireHalo,
     _campfireFlames: campfireFlames,
+    _campfireEmbers: campfireEmbers,
     _workshopLight: workshopLight,
     _marketLight: marketLight,
     _upgradeGroups: upgradeGroups,
@@ -1066,7 +1171,7 @@ export function setWorldTimeOfDay(
 
   renderer.toneMappingExposure = 0.82 + dayFactor * 0.36;
 
-  // Lamp post emissive bulbs + warm additive halo sprites brighten at dusk/night
+  // Lamp post emissive bulbs + warm additive halo sprites + ground pools + cozy cabin windows
   const lampPower = THREE.MathUtils.clamp(nightFactor * 1.15 + sunsetFactor * 0.75, 0.08, 1.0);
   for (const bulb of world._lanternBulbs) {
     const mat = bulb.material as THREE.MeshBasicMaterial;
@@ -1075,11 +1180,35 @@ export function setWorldTimeOfDay(
   for (const halo of world._lanternHalos) {
     halo.material.opacity = 0.08 + lampPower * 0.62;
   }
+  for (const pool of world._lanternPools) {
+    const mat = pool.material as THREE.MeshBasicMaterial;
+    mat.opacity = 0.05 + lampPower * 0.34;
+  }
+  for (const wg of world._windowGlows) {
+    const mat = wg.material as THREE.MeshBasicMaterial;
+    mat.opacity = 0.1 + lampPower * 0.78;
+  }
 
-  // Day butterflies vs night fireflies
+  // Distant horizon peaks & clouds tint smoothly with sunset and moonlight
+  world._peakMat.color
+    .copy(_peakNight)
+    .lerp(_peakDay, THREE.MathUtils.smoothstep(dayFactor, 0.12, 0.7))
+    .lerp(_peakDusk, sunsetFactor * 0.8);
+  for (const cm of world._cloudMats) {
+    cm.color
+      .copy(_cloudNight)
+      .lerp(_cloudDay, THREE.MathUtils.smoothstep(dayFactor, 0.15, 0.72))
+      .lerp(_cloudDusk, sunsetFactor * 0.75);
+  }
+
+  // Day butterflies, sun-motes & soaring birds vs night fireflies
   const dayButterflies = dayFactor > 0.38;
   world._butterflies.userData.dayVisible = dayButterflies;
   world._butterflies.visible = world._quality === 'high' && dayButterflies;
+  world._birds.visible = dayFactor > 0.3;
+  world._sunMotes.visible = world._quality === 'high' && dayFactor > 0.42;
+  const smMat = world._sunMotes.material as THREE.PointsMaterial;
+  smMat.opacity = THREE.MathUtils.clamp((dayFactor - 0.42) * 1.1, 0, 0.46);
 
   const starfallBoost = world._weather === 'starfall';
   world.sparkles.visible = nightFactor > 0.32 || starfallBoost;
@@ -1110,13 +1239,29 @@ export function updateWorld(
       worldOrAnimatables._campfireHalo.scale.set(s, s, 1);
       worldOrAnimatables._campfireHalo.material.opacity = 0.48 * flicker;
     }
-    // Animated stylized campfire flames
+    // Animated stylized campfire flames & rising glowing embers
     for (let i = 0; i < worldOrAnimatables._campfireFlames.length; i++) {
       const fl = worldOrAnimatables._campfireFlames[i]!;
       const ph = i * 2.1;
       const sy = 0.85 + Math.sin(time * 11 + ph) * 0.22 + Math.cos(time * 19 + ph) * 0.08;
       fl.scale.set(1 + Math.sin(time * 9 + ph) * 0.08, sy, 1 + Math.cos(time * 8 + ph) * 0.08);
       fl.rotation.y = time * 1.8 + ph;
+    }
+    if (worldOrAnimatables._campfireEmbers) {
+      const pos = worldOrAnimatables._campfireEmbers.geometry.getAttribute(
+        'position',
+      ) as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        const cyc = (time * 0.55 + i / pos.count) % 1;
+        const a = time * 2.2 + i * 1.9;
+        pos.setXYZ(
+          i,
+          8.2 + Math.cos(a) * (0.14 + cyc * 0.32),
+          0.42 + cyc * 2.1,
+          4.2 + Math.sin(a) * (0.14 + cyc * 0.32),
+        );
+      }
+      pos.needsUpdate = true;
     }
     // Distance-fade floating zone labels (hide if right in front of camera OR very far)
     if (camera) {
@@ -1265,6 +1410,107 @@ export function updateWorld(
     } else if (obj.userData.orbitCrystal) {
       obj.rotation.y = time * 0.8;
       obj.position.y = (obj.userData.baseY as number) + Math.sin(time * 2.2) * 0.16;
+    } else if (obj.userData.spinZ) {
+      obj.rotation.z -= dt * (obj.userData.spinSpeed as number);
+    } else if (obj.userData.duckSwim) {
+      const cx = obj.userData.cx as number;
+      const cz = obj.userData.cz as number;
+      const rx = obj.userData.rx as number;
+      const rz = obj.userData.rz as number;
+      const spd = obj.userData.spd as number;
+      const ph = obj.userData.ph as number;
+      const a = time * spd + ph;
+      const nx = cx + Math.sin(a) * rx;
+      const nz = cz + Math.sin(a * 2) * rz;
+      const dx = nx - obj.position.x;
+      const dz = nz - obj.position.z;
+      obj.position.set(nx, 0.08 + Math.sin(time * 3.2 + ph) * 0.015, nz);
+      if (Math.hypot(dx, dz) > 0.0005) {
+        obj.rotation.y = Math.atan2(dx, dz);
+      }
+      const wake = obj.userData.wake as THREE.Mesh | undefined;
+      if (wake) {
+        const wCycle = (time * 0.9 + ph) % 1;
+        wake.scale.setScalar(0.6 + wCycle * 1.6);
+        (wake.material as THREE.MeshBasicMaterial).opacity = (1 - wCycle) * 0.45;
+      }
+    } else if (obj.userData.koiSwim) {
+      const cx = obj.userData.cx as number;
+      const cz = obj.userData.cz as number;
+      const rx = obj.userData.rx as number;
+      const rz = obj.userData.rz as number;
+      const spd = obj.userData.spd as number;
+      const ph = obj.userData.ph as number;
+      const a = -time * spd + ph;
+      const nx = cx + Math.cos(a) * rx;
+      const nz = cz + Math.sin(a) * rz;
+      const dx = nx - obj.position.x;
+      const dz = nz - obj.position.z;
+      obj.position.set(nx, 0.035, nz);
+      if (Math.hypot(dx, dz) > 0.0005) {
+        obj.rotation.y = Math.atan2(dx, dz);
+      }
+    } else if (obj.userData.dragonfly) {
+      const cx = obj.userData.cx as number;
+      const cz = obj.userData.cz as number;
+      const ph = obj.userData.ph as number;
+      const nx = cx + Math.sin(time * 1.35 + ph) * 2.4;
+      const ny = 0.65 + Math.sin(time * 3.8 + ph) * 0.16;
+      const nz = cz + Math.cos(time * 1.85 + ph) * 1.7;
+      const dx = nx - obj.position.x;
+      const dz = nz - obj.position.z;
+      obj.position.set(nx, ny, nz);
+      if (Math.hypot(dx, dz) > 0.0005) {
+        obj.rotation.y = Math.atan2(dx, dz);
+      }
+    } else if (obj.userData.splashDrops) {
+      const pos = (obj as THREE.Points).geometry.getAttribute('position') as THREE.BufferAttribute;
+      const sx = obj.userData.sx as number;
+      const sz = obj.userData.sz as number;
+      for (let i = 0; i < pos.count; i++) {
+        const cyc = (time * 1.45 + i / pos.count) % 1;
+        const spread = ((i % 5) - 2) * 0.07;
+        pos.setXYZ(
+          i,
+          sx + spread * (0.4 + cyc),
+          0.95 - cyc * cyc * 0.88,
+          sz + cyc * 0.72,
+        );
+      }
+      pos.needsUpdate = true;
+    } else if (obj.userData.sunMotes) {
+      if (!obj.visible) continue;
+      const pos = (obj as THREE.Points).geometry.getAttribute('position') as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i) + Math.sin(time * 0.4 + i) * dt * 0.12;
+        let y = pos.getY(i) + Math.sin(time * 0.7 + i * 1.3) * dt * 0.15;
+        if (y < 0.6) y = 3.2;
+        if (y > 4.4) y = 0.8;
+        pos.setXY(i, x, y);
+      }
+      pos.needsUpdate = true;
+    } else if (obj.userData.soaringBirds) {
+      if (!obj.visible) continue;
+      for (const bird of obj.children) {
+        const rad = bird.userData.rad as number;
+        const spd = bird.userData.spd as number;
+        const ph = bird.userData.ph as number;
+        const baseY = bird.userData.baseY as number;
+        const a = time * spd + ph;
+        const nx = Math.cos(a) * rad;
+        const nz = -12 + Math.sin(a) * (rad * 0.72);
+        const dx = nx - bird.position.x;
+        const dz = nz - bird.position.z;
+        bird.position.set(nx, baseY + Math.sin(time * 1.1 + ph) * 1.1, nz);
+        if (Math.hypot(dx, dz) > 0.001) {
+          bird.rotation.y = Math.atan2(dx, dz);
+        }
+        const flap = Math.sin(time * 7.5 + ph * 2) * 0.48;
+        const wL = bird.userData.wL as THREE.Object3D | undefined;
+        const wR = bird.userData.wR as THREE.Object3D | undefined;
+        if (wL) wL.rotation.z = 0.15 + flap;
+        if (wR) wR.rotation.z = -0.15 - flap;
+      }
     }
   }
 }
@@ -1310,6 +1556,9 @@ function disposeWorldResources(world: WorldHandles, scene: THREE.Scene): void {
   world.zonePickables.length = 0;
   world._lanternHalos.length = 0;
   world._lanternBulbs.length = 0;
+  world._lanternPools.length = 0;
+  world._windowGlows.length = 0;
+  world._cloudMats.length = 0;
   world._ownedTextures.length = 0;
 }
 
@@ -1612,6 +1861,7 @@ function addWorkshop(
   smokeGroup: THREE.Group,
   smokeTex: THREE.CanvasTexture,
   animatables: THREE.Object3D[],
+  windowGlows: THREE.Mesh[],
 ) {
   const placed =
     placeFirst(parent, ['pfLogCabin'], x, z, {
@@ -1625,6 +1875,22 @@ function addWorkshop(
   obstacles.push({ kind: 'box', x, z: z - 0.3, hw: 2.9, hd: 2.5 });
   addZoneBoxProxy(parent, zonePickables, 'workshop', x, 2.6, z, 5.8, 5.2, 5.0);
   addChimneySmoke(smokeGroup, smokeTex, x + 1.4, 5.1, z - 0.5, animatables);
+
+  // Warm cabin window glow that illuminates gently at dusk/night
+  const winGlow = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.95, 0.85),
+    new THREE.MeshBasicMaterial({
+      color: 0xffd278,
+      transparent: true,
+      opacity: 0.2,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  winGlow.position.set(x + 0.9, 1.85, z + 1.75);
+  winGlow.rotation.y = 0.35;
+  parent.add(winGlow);
+  windowGlows.push(winGlow);
 
   if (placed) {
     placeFirst(parent, ['pfBreadOven'], x + 4.0, z + 0.6, { targetHeight: 1.85, rotY: -0.45 });
@@ -1836,6 +2102,42 @@ function addMarket(
   obstacles.push({ kind: 'box', x, z: z + 0.15, hw: 2.0, hd: 1.1 });
   addZoneBoxProxy(parent, zonePickables, 'market', x, 1.8, z, 4.2, 3.6, 2.4);
 
+  // Warm stone plaza disc & stacked pastel gift boxes tied with ribbons!
+  const plaza = new THREE.Mesh(
+    new THREE.CircleGeometry(4.4, 40),
+    new THREE.MeshStandardMaterial({
+      color: 0xe8d8be,
+      alphaMap: makeSoftDiscAlphaMask(),
+      transparent: true,
+      roughness: 0.92,
+      depthWrite: false,
+    }),
+  );
+  plaza.rotation.x = -Math.PI / 2;
+  plaza.position.set(x, 0.024, z - 0.6);
+  plaza.receiveShadow = true;
+  parent.add(plaza);
+
+  const giftSpecs: readonly [number, number, number, number, number, number][] = [
+    [x + 2.25, 0.28, z - 1.1, 0.52, 0xff9ec4, 0xffe46b],
+    [x + 2.35, 0.72, z - 1.1, 0.36, 0x90d8ff, 0xff7eb3],
+    [x - 2.35, 0.25, z - 1.2, 0.46, 0xcfb0ff, 0x8ef2cf],
+  ];
+  for (const [gx, gy, gz, sz, boxCol, ribCol] of giftSpecs) {
+    const box = new THREE.Mesh(
+      new RoundedBoxGeometry(sz, sz, sz, 2, 0.04),
+      new THREE.MeshStandardMaterial({ color: boxCol, roughness: 0.48 }),
+    );
+    box.position.set(gx, gy, gz);
+    box.rotation.y = 0.25;
+    box.castShadow = true;
+    parent.add(box);
+    const ribMat = new THREE.MeshStandardMaterial({ color: ribCol, roughness: 0.4 });
+    const r1 = new THREE.Mesh(new THREE.BoxGeometry(sz + 0.03, sz + 0.03, sz * 0.2), ribMat);
+    const r2 = new THREE.Mesh(new THREE.BoxGeometry(sz * 0.2, sz + 0.03, sz + 0.03), ribMat);
+    box.add(r1, r2);
+  }
+
   if (placed) {
     // Cozy bakery / market side dressing (no freestanding floating shop awning!)
     placeFirst(parent, ['pfHotDogCart'], x - 4.8, z - 0.3, {
@@ -1905,6 +2207,7 @@ function addPond(
   animatables: THREE.Object3D[],
   obstacles: WorldObstacle[],
   batcher: InstancedBatcher,
+  glowTex: THREE.CanvasTexture,
 ): THREE.ShaderMaterial {
   const rx = 4.3;
   const rz = 3.2;
@@ -2021,6 +2324,145 @@ function addPond(
     castShadow: false,
   });
 
+  // ── Swimming Pastel Ducklings with animated water wakes! ──
+  const duckSpecs: readonly [number, number, number, number, number][] = [
+    [0xffe872, 1.8, 0.95, 0.42, 0.0],
+    [0xfff5dc, 1.45, 0.8, 0.48, Math.PI * 0.85],
+  ];
+  const billMat = new THREE.MeshStandardMaterial({ color: 0xff9248, roughness: 0.42 });
+  const eyeMat = new THREE.MeshStandardMaterial({ color: 0x2a1830, roughness: 0.25 });
+  for (const [bodyCol, drx, drz, spd, ph] of duckSpecs) {
+    const duck = new THREE.Group();
+    const dMat = new THREE.MeshStandardMaterial({ color: bodyCol, roughness: 0.55 });
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), dMat);
+    body.scale.set(0.95, 0.72, 1.25);
+    body.position.y = 0.06;
+    body.castShadow = true;
+    duck.add(body);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.115, 10, 8), dMat);
+    head.position.set(0, 0.19, 0.14);
+    duck.add(head);
+    const bill = new THREE.Mesh(new THREE.ConeGeometry(0.048, 0.1, 6), billMat);
+    bill.rotation.x = Math.PI * 0.52;
+    bill.position.set(0, 0.18, 0.26);
+    duck.add(bill);
+    for (const side of [-1, 1]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.018, 6, 5), eyeMat);
+      eye.position.set(side * 0.055, 0.22, 0.22);
+      duck.add(eye);
+    }
+    const wake = new THREE.Mesh(
+      new THREE.RingGeometry(0.18, 0.24, 18),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.4,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    wake.rotation.x = -Math.PI / 2;
+    wake.position.y = -0.01;
+    duck.add(wake);
+
+    duck.position.set(x, 0.08, z);
+    duck.userData = { duckSwim: true, cx: x, cz: z, rx: drx, rz: drz, spd, ph, wake };
+    parent.add(duck);
+    animatables.push(duck);
+  }
+
+  // ── Darting Golden & Coral Koi Fish beneath translucent water ──
+  const koiColors = [0xff7a4a, 0xffd258, 0xff94b4];
+  for (let i = 0; i < 3; i++) {
+    const koi = new THREE.Group();
+    const kMat = new THREE.MeshStandardMaterial({ color: koiColors[i]!, roughness: 0.35 });
+    const kBody = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 8), kMat);
+    kBody.scale.set(0.58, 0.4, 1.55);
+    koi.add(kBody);
+    const kTail = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.14, 4), kMat);
+    kTail.rotation.x = -Math.PI / 2;
+    kTail.position.z = -0.2;
+    koi.add(kTail);
+    koi.userData = {
+      koiSwim: true,
+      cx: x + (i - 1) * 0.55,
+      cz: z,
+      rx: 1.5 + i * 0.55,
+      rz: 1.05 + i * 0.35,
+      spd: 0.55 + i * 0.14,
+      ph: i * 2.1,
+    };
+    parent.add(koi);
+    animatables.push(koi);
+  }
+
+  // ── Cozy Stone Mini-Waterfall Spout on North Rim + Splashing Droplets ──
+  const wfX = x - 0.8;
+  const wfZ = z - rz + 0.15;
+  const rockMat = new THREE.MeshStandardMaterial({ color: 0x8e968e, roughness: 0.92 });
+  const mossyMat = new THREE.MeshStandardMaterial({ color: 0x6ba068, roughness: 0.9 });
+  const baseRock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.75, 1), rockMat);
+  baseRock.scale.set(1.25, 0.85, 0.95);
+  baseRock.position.set(wfX, 0.48, wfZ - 0.2);
+  baseRock.castShadow = true;
+  parent.add(baseRock);
+  const topRock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.52, 1), mossyMat);
+  topRock.scale.set(1.1, 0.72, 0.95);
+  topRock.position.set(wfX, 1.05, wfZ - 0.32);
+  topRock.castShadow = true;
+  parent.add(topRock);
+  const stream = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.11, 0.18, 0.95, 10),
+    new THREE.MeshBasicMaterial({ color: 0x9cf2ff, transparent: true, opacity: 0.65 }),
+  );
+  stream.position.set(wfX, 0.52, wfZ + 0.26);
+  stream.rotation.x = 0.42;
+  parent.add(stream);
+
+  const dropCount = 14;
+  const dropPos = new Float32Array(dropCount * 3);
+  const dropGeo = new THREE.BufferGeometry();
+  dropGeo.setAttribute('position', new THREE.BufferAttribute(dropPos, 3));
+  const dropPts = new THREE.Points(
+    dropGeo,
+    new THREE.PointsMaterial({
+      color: 0xe6fbff,
+      map: glowTex,
+      size: 0.26,
+      transparent: true,
+      opacity: 0.82,
+      depthWrite: false,
+      sizeAttenuation: true,
+    }),
+  );
+  dropPts.userData = { splashDrops: true, sx: wfX, sz: wfZ + 0.1 };
+  parent.add(dropPts);
+  animatables.push(dropPts);
+
+  // ── Hovering Turquoise Dragonflies skimming above the pond ──
+  const dfBodyMat = new THREE.MeshBasicMaterial({ color: 0x38d8f0 });
+  const dfWingMat = new THREE.MeshBasicMaterial({
+    color: 0xe4fcff,
+    transparent: true,
+    opacity: 0.68,
+    side: THREE.DoubleSide,
+  });
+  for (let i = 0; i < 2; i++) {
+    const df = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.01, 0.24, 5), dfBodyMat);
+    body.rotation.x = Math.PI / 2;
+    df.add(body);
+    for (const side of [-1, 1]) {
+      const w = new THREE.Mesh(new THREE.PlaneGeometry(0.18, 0.045), dfWingMat);
+      w.rotation.x = Math.PI / 2;
+      w.position.set(side * 0.09, 0.01, 0.02);
+      df.add(w);
+    }
+    df.userData = { dragonfly: true, cx: x, cz: z, ph: i * 3.1 };
+    parent.add(df);
+    animatables.push(df);
+  }
+
   return pondMat;
 }
 
@@ -2033,6 +2475,7 @@ function addFarmhouse(
   smokeTex: THREE.CanvasTexture,
   animatables: THREE.Object3D[],
   batcher: InstancedBatcher,
+  windowGlows: THREE.Mesh[],
 ) {
   // Generously scaled Mushroom Cottage (5.2m tall, towering warmly over ~2.2m farmer!)
   const faceAngle = Math.atan2(4.2 - z, 0 - x);
@@ -2046,6 +2489,22 @@ function addFarmhouse(
 
   obstacles.push({ kind: 'circle', x, z, r: 2.75 });
   addChimneySmoke(smokeGroup, smokeTex, x - 0.6, 5.15, z - 0.4, animatables);
+
+  // Soft warm dusk/night cottage window glow
+  const cottageGlow = new THREE.Mesh(
+    new THREE.CircleGeometry(0.45, 16),
+    new THREE.MeshBasicMaterial({
+      color: 0xffd278,
+      transparent: true,
+      opacity: 0.2,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  cottageGlow.position.set(x + 1.95, 1.55, z + 0.95);
+  cottageGlow.rotation.y = faceAngle;
+  parent.add(cottageGlow);
+  windowGlows.push(cottageGlow);
 
   if (placed) {
     batcher.add('pfPathRound', x + 2.8, z + 1.1, {
@@ -2088,11 +2547,12 @@ function addYardProps(
   glowTex: THREE.CanvasTexture,
   lanternHalos: THREE.Sprite[],
   lanternBulbs: THREE.Mesh[],
+  lanternPools: THREE.Mesh[],
   obstacles: WorldObstacle[],
   animatables: THREE.Object3D[],
   batcher: InstancedBatcher,
-): { halo: THREE.Sprite | null; flames: THREE.Mesh[] } {
-  // 8 cozy lantern posts using cheap emissive bulbs + additive warm halos (NO extra PointLights!)
+): { halo: THREE.Sprite | null; flames: THREE.Mesh[]; embers: THREE.Points } {
+  // 8 cozy lantern posts using emissive bulbs + additive halos + warm grass light pools!
   const lamps: [number, number][] = [
     [-4.6, 6.2],
     [4.6, 6.2],
@@ -2103,6 +2563,7 @@ function addYardProps(
     [-5.8, -12.6],
     [5.8, -12.6],
   ];
+  const poolGeo = new THREE.CircleGeometry(1.9, 24);
   for (let i = 0; i < lamps.length; i++) {
     const [lx, lz] = lamps[i]!;
     placeFirst(parent, ['pfLanternPost', 'pfDockLantern', 'pfBrassLamp'], lx, lz, {
@@ -2130,6 +2591,23 @@ function addYardProps(
     halo.scale.set(2.2, 2.2, 1);
     parent.add(halo);
     lanternHalos.push(halo);
+
+    // Warm radial lantern light pool on the grass
+    const pool = new THREE.Mesh(
+      poolGeo,
+      new THREE.MeshBasicMaterial({
+        map: glowTex,
+        color: 0xffcf82,
+        transparent: true,
+        opacity: 0.12,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    pool.rotation.x = -Math.PI / 2;
+    pool.position.set(lx, 0.026, lz);
+    parent.add(pool);
+    lanternPools.push(pool);
   }
 
   // Seating benches flanking the courtyard (clear of paths & spawn!)
@@ -2177,11 +2655,68 @@ function addYardProps(
   cfHalo.scale.set(1.85, 1.85, 1);
   parent.add(cfHalo);
 
-  // Cute seating log beside campfire
+  // Cute seating log beside campfire + 2 marshmallow roasting sticks!
   placeFirst(parent, ['pfFallenLog', 'kLog'], cfx + 1.55, cfz + 0.5, {
     targetWidth: 1.8,
     rotY: -1.15,
   });
+
+  const stickMat = new THREE.MeshStandardMaterial({ color: 0x9b6b42, roughness: 0.85 });
+  const mallowMat = new THREE.MeshStandardMaterial({ color: 0xfff8f0, roughness: 0.6 });
+  for (const [ox, oz, rotY] of [
+    [0.85, 0.45, -2.3],
+    [0.72, -0.55, -0.75],
+  ] as const) {
+    const skewer = new THREE.Group();
+    const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.02, 0.95, 6), stickMat);
+    stick.rotation.z = 0.65;
+    skewer.add(stick);
+    const mallow = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.09, 8), mallowMat);
+    mallow.position.set(-0.26, 0.34, 0);
+    mallow.rotation.z = 0.65;
+    skewer.add(mallow);
+    skewer.position.set(cfx + ox, 0.25, cfz + oz);
+    skewer.rotation.y = rotY;
+    parent.add(skewer);
+  }
+
+  // Rising glowing orange-gold campfire ember sparks
+  const emberCount = 14;
+  const emberPositions = new Float32Array(emberCount * 3);
+  const emberGeo = new THREE.BufferGeometry();
+  emberGeo.setAttribute('position', new THREE.BufferAttribute(emberPositions, 3));
+  const campfireEmbers = new THREE.Points(
+    emberGeo,
+    new THREE.PointsMaterial({
+      color: 0xffb24c,
+      map: glowTex,
+      size: 0.24,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      sizeAttenuation: true,
+    }),
+  );
+  parent.add(campfireEmbers);
+
+  // Warm campfire ground light pool
+  const cfPool = new THREE.Mesh(
+    poolGeo,
+    new THREE.MeshBasicMaterial({
+      map: glowTex,
+      color: 0xff9442,
+      transparent: true,
+      opacity: 0.28,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  cfPool.rotation.x = -Math.PI / 2;
+  cfPool.scale.setScalar(1.3);
+  cfPool.position.set(cfx, 0.026, cfz);
+  parent.add(cfPool);
+  lanternPools.push(cfPool);
 
   // Cozy haystacks & crates framing the pasture & workshop
   batcher.add('pfHaystack', 7.8, -13.6, { targetHeight: 1.35, rotY: 0.5, castShadow: true });
@@ -2209,7 +2744,260 @@ function addYardProps(
 
   // Silence unused lint check if no animatables added here
   void animatables;
-  return { halo: cfHalo, flames };
+  return { halo: cfHalo, flames, embers: campfireEmbers };
+}
+
+// ─── Storybook Hillside Windmill ────────────────────────
+
+function addHillsideWindmill(
+  parent: THREE.Object3D,
+  x: number,
+  z: number,
+  animatables: THREE.Object3D[],
+  windowGlows: THREE.Mesh[],
+) {
+  const mill = new THREE.Group();
+  mill.position.set(x, 2.2, z);
+  mill.rotation.y = Math.atan2(-x, 4 - z);
+
+  const towerMat = new THREE.MeshStandardMaterial({
+    map: makeStuccoTexture('#fff4e4'),
+    roughness: 0.88,
+  });
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0xe67a6e, roughness: 0.65 });
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0x9b6640, roughness: 0.8 });
+  const sailMat = new THREE.MeshStandardMaterial({
+    color: 0xfff8ec,
+    roughness: 0.72,
+    side: THREE.DoubleSide,
+  });
+
+  const tower = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 2.55, 8.6, 12), towerMat);
+  tower.position.y = 4.3;
+  tower.castShadow = true;
+  mill.add(tower);
+
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(2.25, 2.9, 12), roofMat);
+  roof.position.y = 9.95;
+  roof.castShadow = true;
+  mill.add(roof);
+
+  // Cute glowing windmill window
+  const wGlow = new THREE.Mesh(
+    new THREE.CircleGeometry(0.42, 12),
+    new THREE.MeshBasicMaterial({
+      color: 0xffd278,
+      transparent: true,
+      opacity: 0.25,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  wGlow.position.set(0, 4.4, 2.15);
+  mill.add(wGlow);
+  windowGlows.push(wGlow);
+
+  // Turning 4-blade windmill rotor!
+  const rotor = new THREE.Group();
+  rotor.position.set(0, 7.6, 2.1);
+  rotor.userData = { spinZ: true, spinSpeed: 0.42 };
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.55, 10), woodMat);
+  hub.rotation.x = Math.PI / 2;
+  rotor.add(hub);
+
+  for (let i = 0; i < 4; i++) {
+    const arm = new THREE.Group();
+    arm.rotation.z = (i / 4) * Math.PI * 2;
+    const spar = new THREE.Mesh(new THREE.BoxGeometry(0.16, 4.6, 0.14), woodMat);
+    spar.position.y = 2.3;
+    arm.add(spar);
+    const sail = new THREE.Mesh(new THREE.PlaneGeometry(1.05, 3.5), sailMat);
+    sail.position.set(0.56, 2.7, 0.02);
+    arm.add(sail);
+    rotor.add(arm);
+  }
+  mill.add(rotor);
+  animatables.push(rotor);
+  parent.add(mill);
+}
+
+// ─── Wooden Courtyard Directional Signpost ──────────────
+
+function addCourtyardSignpost(
+  parent: THREE.Object3D,
+  x: number,
+  z: number,
+  obstacles: WorldObstacle[],
+) {
+  const g = new THREE.Group();
+  g.position.set(x, 0, z);
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0xa46f46, roughness: 0.85 });
+  const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 1.85, 8), woodMat);
+  post.position.y = 0.92;
+  post.castShadow = true;
+  g.add(post);
+
+  const cap = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6), woodMat);
+  cap.position.y = 1.86;
+  g.add(cap);
+
+  const planks: readonly [number, number, number][] = [
+    [1.56, -0.75, 0xffb070], // Workshop
+    [1.36, 0.05, 0x7ef0c8], // Pasture
+    [1.16, 0.78, 0xff8ec8], // Breeding
+    [0.96, 2.95, 0xffd700], // Gift Stall
+  ];
+  for (const [py, yaw, tipCol] of planks) {
+    const holder = new THREE.Group();
+    holder.position.y = py;
+    holder.rotation.y = yaw;
+    const board = new THREE.Mesh(
+      new RoundedBoxGeometry(0.16, 0.16, 0.72, 2, 0.02),
+      new THREE.MeshStandardMaterial({ color: 0xd8a878, roughness: 0.78 }),
+    );
+    board.position.z = 0.3;
+    board.castShadow = true;
+    holder.add(board);
+    const tip = new THREE.Mesh(
+      new THREE.ConeGeometry(0.1, 0.18, 4),
+      new THREE.MeshStandardMaterial({ color: tipCol, roughness: 0.55 }),
+    );
+    tip.rotation.x = Math.PI / 2;
+    tip.position.z = 0.72;
+    holder.add(tip);
+    g.add(holder);
+  }
+  parent.add(g);
+  obstacles.push({ kind: 'circle', x, z, r: 0.35 });
+}
+
+// ─── Pasture Spinning Pinwheels & Mushroom Fairy Ring ───
+
+function addPastureDecorations(
+  parent: THREE.Object3D,
+  x: number,
+  z: number,
+  animatables: THREE.Object3D[],
+) {
+  const wheelSpecs: readonly [number, number, number, number][] = [
+    [x - 3.6, z + 1.8, 0xff8ec8, 2.4],
+    [x + 3.6, z + 1.6, 0x84d0ff, 2.1],
+    [x + 3.2, z - 2.6, 0xffe066, 2.7],
+  ];
+  const stickMat = new THREE.MeshStandardMaterial({ color: 0xd8b080, roughness: 0.8 });
+  const bladeColors = [0xff8ec8, 0xffe066, 0x7ef0c8, 0x84d0ff, 0xcfb0ff];
+  for (let i = 0; i < wheelSpecs.length; i++) {
+    const [px, pz, hubCol, speed] = wheelSpecs[i]!;
+    const g = new THREE.Group();
+    g.position.set(px, 0, pz);
+    const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.028, 1.05, 6), stickMat);
+    stick.position.y = 0.52;
+    stick.castShadow = true;
+    g.add(stick);
+
+    const head = new THREE.Group();
+    head.position.set(0, 1.02, 0.04);
+    head.userData = { spinZ: true, spinSpeed: speed };
+    for (let b = 0; b < 5; b++) {
+      const blade = new THREE.Mesh(
+        new THREE.ConeGeometry(0.11, 0.28, 3),
+        new THREE.MeshStandardMaterial({
+          color: bladeColors[(b + i) % bladeColors.length]!,
+          roughness: 0.45,
+          side: THREE.DoubleSide,
+        }),
+      );
+      const a = (b / 5) * Math.PI * 2;
+      blade.position.set(Math.cos(a) * 0.14, Math.sin(a) * 0.14, 0);
+      blade.rotation.z = a - Math.PI / 2;
+      head.add(blade);
+    }
+    const center = new THREE.Mesh(
+      new THREE.SphereGeometry(0.05, 8, 6),
+      new THREE.MeshStandardMaterial({ color: hubCol, roughness: 0.35 }),
+    );
+    head.add(center);
+    g.add(head);
+    animatables.push(head);
+    parent.add(g);
+  }
+
+  // Tiny cute pastel mushroom fairy-ring framing the pasture edge
+  const stemMat = new THREE.MeshStandardMaterial({ color: 0xfff4e6, roughness: 0.8 });
+  const capCols = [0xff86b2, 0xffb88c, 0xc8a4ff, 0xffe46b];
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + 0.38;
+    const mx = x + Math.cos(a) * 3.95;
+    const mz = z + Math.sin(a) * 3.95;
+    if (Math.abs(mx - x) < 1.5) continue; // Keep north/south path clear
+    const m = new THREE.Group();
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.055, 0.14, 6), stemMat);
+    stem.position.y = 0.07;
+    m.add(stem);
+    const cap = new THREE.Mesh(
+      new THREE.SphereGeometry(0.11, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.55),
+      new THREE.MeshStandardMaterial({ color: capCols[i % capCols.length]!, roughness: 0.55 }),
+    );
+    cap.position.y = 0.13;
+    m.add(cap);
+    m.position.set(mx, 0, mz);
+    parent.add(m);
+  }
+}
+
+// ─── Hanging Warm Fairy-Light Catenary Garlands ─────────
+
+function addFairyLightGarlands(
+  parent: THREE.Object3D,
+  glowTex: THREE.CanvasTexture,
+  lanternBulbs: THREE.Mesh[],
+  lanternHalos: THREE.Sprite[],
+) {
+  const spans: readonly [[number, number, number], [number, number, number]][] = [
+    [[-4.6, 2.35, 6.2], [-9.5, 2.35, -4.5]],
+    [[4.6, 2.35, 6.2], [9.5, 2.35, -4.5]],
+    [[-3.6, 2.35, 12.2], [3.6, 2.35, 12.2]],
+  ];
+  const cordMat = new THREE.MeshBasicMaterial({ color: 0x4b3848 });
+  const bulbCols = [0xffe894, 0xffb6d9, 0x9cf2d8, 0xb6dfff, 0xffd288];
+
+  for (const [a, b] of spans) {
+    const p0 = new THREE.Vector3(a[0], a[1], a[2]);
+    const p2 = new THREE.Vector3(b[0], b[1], b[2]);
+    const mid = p0.clone().add(p2).multiplyScalar(0.5);
+    mid.y -= 0.55;
+    const curve = new THREE.QuadraticBezierCurve3(p0, mid, p2);
+    const cord = new THREE.Mesh(new THREE.TubeGeometry(curve, 16, 0.015, 5, false), cordMat);
+    parent.add(cord);
+
+    const bulbs = 7;
+    for (let i = 1; i <= bulbs; i++) {
+      const pt = curve.getPoint(i / (bulbs + 1));
+      const col = bulbCols[i % bulbCols.length]!;
+      const bulb = new THREE.Mesh(
+        new THREE.SphereGeometry(0.068, 7, 5),
+        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.55 }),
+      );
+      bulb.position.copy(pt).add(new THREE.Vector3(0, -0.06, 0));
+      parent.add(bulb);
+      lanternBulbs.push(bulb);
+
+      const halo = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: glowTex,
+          color: col,
+          transparent: true,
+          opacity: 0.16,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        }),
+      );
+      halo.position.copy(bulb.position);
+      halo.scale.set(0.85, 0.85, 1);
+      parent.add(halo);
+      lanternHalos.push(halo);
+    }
+  }
 }
 
 function addAmbientDressing(
@@ -2287,22 +3075,22 @@ function addFallbackGrassTuft(parent: THREE.Object3D, x: number, z: number, seed
   parent.add(blade);
 }
 
-function makeCloudMesh(seed: number): THREE.Group {
+function makeCloudMesh(seed: number): { group: THREE.Group; mat: THREE.MeshStandardMaterial } {
   const g = new THREE.Group();
   const mat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     roughness: 1,
     transparent: true,
-    opacity: 0.8,
+    opacity: 0.84,
     emissive: 0xfff8f0,
-    emissiveIntensity: 0.12,
+    emissiveIntensity: 0.14,
   });
   const parts = [
-    [0, 0, 0, 1.5],
-    [1.3, 0.1, 0.2, 1.15],
-    [-1.2, 0.05, -0.15, 1.05],
-    [0.35, 0.45, 0, 0.95],
-    [-0.4, 0.38, 0.2, 0.85],
+    [0, 0, 0, 1.6],
+    [1.35, 0.1, 0.2, 1.2],
+    [-1.25, 0.05, -0.15, 1.1],
+    [0.35, 0.48, 0, 1.0],
+    [-0.4, 0.4, 0.2, 0.9],
   ] as const;
   for (const [px, py, pz, r] of parts) {
     const m = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 8), mat);
@@ -2310,8 +3098,67 @@ function makeCloudMesh(seed: number): THREE.Group {
     m.scale.y = 0.52;
     g.add(m);
   }
-  g.scale.setScalar(1.25 + hash2(seed, 60) * 0.95);
-  return g;
+  g.scale.setScalar(1.3 + hash2(seed, 60) * 1.0);
+  return { group: g, mat };
+}
+
+function makeSunMotes(glowTex: THREE.CanvasTexture): THREE.Points {
+  const count = 42;
+  const positions = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    const a = hash2(i, 241) * Math.PI * 2;
+    const r = 2 + hash2(i, 242) * 20;
+    positions[i * 3] = Math.cos(a) * r;
+    positions[i * 3 + 1] = 0.8 + hash2(i, 243) * 3.4;
+    positions[i * 3 + 2] = Math.sin(a) * r;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  const pts = new THREE.Points(
+    geo,
+    new THREE.PointsMaterial({
+      color: 0xfff4bc,
+      map: glowTex,
+      size: 0.22,
+      transparent: true,
+      opacity: 0.42,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      sizeAttenuation: true,
+    }),
+  );
+  pts.userData.sunMotes = true;
+  return pts;
+}
+
+function makeSoaringBirds(): THREE.Group {
+  const group = new THREE.Group();
+  group.userData.soaringBirds = true;
+  const wingGeo = new THREE.PlaneGeometry(0.48, 0.14);
+  wingGeo.translate(0.24, 0, 0);
+  const mat = new THREE.MeshBasicMaterial({
+    color: 0xfffdf8,
+    side: THREE.DoubleSide,
+  });
+  for (let i = 0; i < 6; i++) {
+    const bird = new THREE.Group();
+    const wL = new THREE.Mesh(wingGeo, mat);
+    wL.rotation.x = Math.PI / 2;
+    const wR = new THREE.Mesh(wingGeo, mat);
+    wR.rotation.x = Math.PI / 2;
+    wR.scale.x = -1;
+    bird.add(wL, wR);
+    bird.userData = {
+      rad: 24 + (i % 3) * 9,
+      spd: 0.12 + (i % 2) * 0.04,
+      ph: i * 1.15,
+      baseY: 16 + (i % 3) * 3.5,
+      wL,
+      wR,
+    };
+    group.add(bird);
+  }
+  return group;
 }
 
 // ─── Particles: Soft Fireflies, 3D Butterflies & Weather ──
